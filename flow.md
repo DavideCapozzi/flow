@@ -30,7 +30,7 @@ Never copy this file into a repo: edit it here, cite `flow@<sha>`.
 - The agent runs `git add` + `git commit` for the files it changed: short message, **no `Co-Authored-By`** or other attribution.
 - The agent **never pushes**: it ends with the exact `git push` command.
 - Commit only files the session touched (`git commit -- <paths>`).
-- Workflow state (`STATE.md`, `notes/`, `LESSONS.md`, repo skills) is tracked. In a repo owned by someone else: `.git/info/exclude`, and `STATE.md` says `lessons: local`.
+- Workflow state (`STATE.md`, `notes/`, `LESSONS.md`, repo skills) is tracked, except: repo owned by someone else → `.git/info/exclude`; public repo whose notes hold unpublished work → `notes/` stays ignored, only `LESSONS.md` (privacy-clean) is tracked. Check `gh repo view --json visibility` before changing what a repo tracks.
 
 ## 5. Self-improvement — TOP PRIORITY, ALWAYS
 - Every reply ends with one line: `Flow: <evidence from this session> → <one concrete process change>`.

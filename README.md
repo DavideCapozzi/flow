@@ -19,7 +19,7 @@ which model is enough for which task, which checks prevent which errors, which s
 1. Clone once: `git clone <url> ~/projects/flow`.
 2. One pointer in `~/.claude/CLAUDE.md`: read `~/projects/flow/flow.md` every session. No copies in repos.
 3. In the repo: `STATE.md` (≤ 40 lines, "next session" block), `LESSONS.md` from `templates/`, repo-only rules in its `CLAUDE.md`. Research repo: its `CLAUDE.md` says "apply flow `modules/research.md`".
-4. Repo owned by someone else: add `LESSONS.md`, `STATE.md`, `notes/` to `.git/info/exclude`; `STATE.md` says `lessons: local`.
+4. Repo owned by someone else: add `LESSONS.md`, `STATE.md`, `notes/` to `.git/info/exclude`. Public repo with unpublished work in `notes/`: keep `notes/` ignored, track only `LESSONS.md`.
 
 ## Add a lesson
 - In a session: the `Flow:` line of a reply names evidence → change. If kept, the handoff appends one line to the repo's `LESSONS.md` (`docs/lessons_format.md`). Seen again → raise `seen`.

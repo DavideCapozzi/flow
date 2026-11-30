@@ -37,6 +37,7 @@ blocked=0; kept=0
     while IFS= read -r line; do
       n=$((n+1))
       case "$line" in "- "*|"| "*) ;; *) continue ;; esac
+      case "$line" in *"(flow@"*) continue ;; esac   # already consolidated
       if printf '%s\n' "$line" | grep -qiEf "$patterns"; then
         echo "collect: BLOCKED $rel:$n" >&2; blocked=$((blocked+1))
       else

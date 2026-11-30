@@ -44,7 +44,7 @@ lost once (seed §B, §D, §G). Inventory of 7 sources: `docs/inventory.md`.
 - repo skills call global skills by name, never copy their text.
 
 Defaults chosen without asking *(rev)*:
-- notebooks and `notes/` tracked in own repos (the gitignored state was lost once);
+- notebooks and `notes/` tracked in own private repos (the gitignored state was lost once); in a public repo `notes/` stays ignored when it holds unpublished work and only `LESSONS.md` is tracked (found 2026-11-30 applying flow to the first repo);
 - skills global under `~/.claude/skills/`, symlinked from `flow/skills/` (not written yet: next session);
 - `~/projects/flow.md` becomes a 3-line pointer stub to the clone;
 - cost: the `Flow:` line counts tool calls and subagents; a Stop hook that reads context tokens from the transcript (seen in a code repo) is a candidate (`modules/code.md`), to be tried in one repo before going core;
