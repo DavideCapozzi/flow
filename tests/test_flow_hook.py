@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Fixture test for scripts/flow_hook.py: python3 tests/test_flow_hook.py"""
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import flow_hook  # noqa: E402
+
+TODAY = date.today().isoformat()
+OLD = (date.today() - timedelta(days=40)).isoformat()
+
+
+def rows(day, cwd, ctx, tools, first="go"):
+    out = [{"type": "user", "timestamp": f"{day}T09:00:00Z", "cwd": cwd, "message": {"content": first}}]
+    for i, c in enumerate(ctx):
+        content = [{"type": "tool_use", "id": f"t{i}_{j}"} for j in range(tools if i == 0 else 0)]
+        out.append({"type": "assistant", "timestamp": f"{day}T09:0{i + 1}:00Z", "cwd": cwd,
+                    "message": {"model": "claude-opus-5-5", "content": content,
+                                "usage": {"input_tokens": c, "cache_read_input_tokens": 0}}})
+    return out
+
+
+class FlowHookTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        self.projects, self.cwd = t / "projects", t / "projects" / "demo"
+        (self.cwd / "_agent").mkdir(parents=True)
+        (self.cwd / "_agent" / "NEXT_SESSION.md").write_text("Done when: tests pass\n")
+        prompts = self.projects / "prompts"
+        prompts.mkdir()
+        (prompts / "demo_v2.md").write_text("Goal: x\nBudget: 5 tool calls\n")
+        root = t / "transcripts"
+        self.folder = root / flow_hook.re.sub(r"[^A-Za-z0-9]", "-", str(self.cwd))
+        self.folder.mkdir(parents=True)
+        cwd = str(self.cwd)
+        (self.folder / "old.jsonl").write_text("\n".join(map(json.dumps, rows(OLD, cwd, [5000], 1))))
+        (self.folder / "prev.jsonl").write_text("\n".join(map(json.dumps, rows(
+            TODAY, cwd, [20_000, 260_000], 12, first="esegui ~/projects/prompts/demo_v2.md"))))
+        (self.folder / "cur.jsonl").write_text("\n".join(map(json.dumps, rows(TODAY, cwd, [270_000], 0))))
+        os.utime(self.folder / "old.jsonl", (0, 0))  # mtime 1970: outside the ingest window
+        self.env = {"FLOW_DATA": str(t / "data"), "CLAUDE_PROJECTS": str(root), "FLOW_PROJECTS_DIR": str(self.projects),
+                    "FLOW_PROMPTS_DIR": str(prompts), "FLOW_CTX_LIMIT": "250000"}
+        self.saved = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.tmp.cleanup()
+
+    def run_cli(self, argv, stdin=None):
+        buf = io.StringIO()
+        old_stdin = sys.stdin
+        sys.stdin = io.StringIO(json.dumps(stdin) if stdin is not None else "")
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = flow_hook.main(argv)
+        finally:
+            sys.stdin = old_stdin
+        return rc, buf.getvalue()
+
+    def test_loop(self):
+        payload = {"session_id": "cur", "cwd": str(self.cwd), "source": "startup",
+                   "transcript_path": str(self.folder / "cur.jsonl")}
+        rc, out = self.run_cli(["session-start"], payload)
+        self.assertEqual(rc, 0)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 3, out)
+        self.assertIn("last session in demo", lines[0])
+        self.assertIn("12 tool calls, context at end 260k, closed: no, done-when: not recorded", lines[0])
+        self.assertIn("verdict prev <answer>", lines[1])
+        self.assertIn("_agent/NEXT_SESSION.md", lines[2])
+        _, again = self.run_cli(["session-start"], {**payload, "source": "compact"})
+        self.assertEqual(again, "")
+
+        _, out = self.run_cli(["prompt"], payload)
+        self.assertIn("context 270k >= 250k", out)
+        os.environ["FLOW_CTX_LIMIT"] = "300000"
+        _, out = self.run_cli(["prompt"], payload)
+        self.assertEqual(out, "")
+        os.environ["FLOW_CTX_LIMIT"] = "250000"
+
+        self.run_cli(["verdict", "prev", "no", "--note", "scope too wide", "--cwd", str(self.cwd)])
+        _, out = self.run_cli(["session-start"], payload)
+        self.assertIn("done-when: no", out)
+        self.assertNotIn("AskUserQuestion", out)
+
+        self.run_cli(["verdict", "prev", "partial", "--cwd", str(self.cwd)])  # last verdict wins
+        (self.folder / "p2.jsonl").write_text("\n".join(map(json.dumps, rows(
+            TODAY, str(self.cwd), [100_000], 3, first="run prompts/demo_v2.md"))))
+        self.run_cli(["verdict", "p2", "no", "--cwd", str(self.cwd)])
+        _, rep = self.run_cli(["report", "--days", "14"])
+        line = next(x for x in rep.splitlines() if "\tn 2\t" in x and x.split("\t")[0].endswith("demo"))
+        self.assertTrue(line.startswith("REVIEW demo"), rep)
+        self.assertIn("verdicts 2 (yes 0, partial 1, no 1)", line)
+        self.assertIn("over budget 1/2", line)
+        self.assertIn("done 0% < 70%", line)
+        self.assertIn("scope too wide", rep)
+        self.assertNotIn("old", [x.split("\t")[0] for x in rep.splitlines()])
+
+    def test_hook_never_fails(self):
+        rc, out = self.run_cli(["prompt"], {"transcript_path": "/nonexistent"})
+        self.assertEqual((rc, out), (0, ""))
+        sys_stdin = sys.stdin
+        sys.stdin = io.StringIO("not json")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                rc = flow_hook.main(["session-start"])
+        finally:
+            sys.stdin = sys_stdin
+        self.assertEqual(rc, 0)
+        self.assertIn("hook error", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

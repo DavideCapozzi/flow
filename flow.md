@@ -1,56 +1,57 @@
-# flow — core rules for Claude Code sessions (v2.0, 2026-11-30)
+# flow — rules for Claude Code sessions (v3.0, 2026-12-12)
 
-Read every session through the pointer in `~/.claude/CLAUDE.md`. When the user writes "flow", apply it in full; it holds by default.
-Repo rules (`CLAUDE.md`, `STATE.md`) win where they are stricter. Work-type modules: `modules/<type>.md`, read only when the repo says so.
-Never copy this file into a repo: edit it here, cite `flow@<sha>`.
+Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The user's global
+`~/.claude/CLAUDE.md` and the repo's `CLAUDE.md` win where they are stricter. Work-type modules:
+`modules/<type>.md`, read only when the repo says so. Design and thresholds: `docs/decisions/0002-measured-loop.md`.
 
-## 1. Pareto first
+## 1. The session loop
+- **Measured for free.** A global SessionStart hook measures every earlier session (tool calls, context
+  at end, compactions, interrupts, calls vs budget) into `~/.local/share/flow/records.jsonl`. Nobody has
+  to remember anything for the numbers to exist.
+- **Start** (`/start`): pre-flight, read only the prompt or `_agent/NEXT_SESSION.md`, state goal,
+  done-when, budget, plan in ≤ 6 lines; wait for the OK. If the hook asks for the previous verdict, ask it first.
+- **Every prompt** names a runnable done-when and a call budget (`templates/prompt.md`).
+- **Context.** Above `FLOW_CTX_LIMIT` (250k) the hook says so on each prompt: finish the current step,
+  then `/end` and a new session. Never start a new step above the limit.
+- **End** (`/end`): measure, judge done-when with the user (yes / partial / no), one generic lesson as a
+  note, write `_agent/NEXT_SESSION.md` from the template, propose one commit message.
+- **Review** (`/flow-review`, weekly, in this repo): the report flags prompts and repos under threshold;
+  at most 3 changes, applied after the user's OK, each logged as a note.
+
+## 2. Pareto first
 - **Value test** before any read, search, check, question or subagent: name the decision it could change. None → skip it.
-- Find the 20% of checks that decide 80% of the result; run those, stop.
-- **Stop rule:** when no remaining check can change a decision, stop checking and write.
-- Before a long run, name the decision each part of it feeds; drop the parts that feed none.
+- Run the 20% of checks that decide 80% of the result, then stop: when no remaining check can change a decision, write.
+- Before a long run, name the decision each part feeds; drop the parts that feed none.
 
-## 2. Budget and models (Pro plan)
+## 3. Budget and models
 - At most **3 subagents** per session, each on the smallest model that does the job (Haiku → Sonnet); reasoning, ranking, decisions and writing stay in the main session.
-- Brief every subagent: purpose and stakes, the facts it needs, tool-call cap (~15, hard stop 20), notes file written early, return format with a word cap.
-- No agent, skill or state file before a session needs it; created and unused twice → delete.
+- Brief every subagent: purpose, the facts it needs, tool-call cap (~15, hard stop 20), return format with a word cap. A design critic gets the fixed facts and no tools.
 - Never read a big file whole: `head`, `grep`, sections. Batch independent reads into one call.
+- No agent, skill or state file before a session needs it; created and unused twice → delete.
 - Reports short: what was done, what the user decides, next step.
 
-## 3. Environment and shell
-- **Pre-flight** is the first call: what the planned work needs (interpreter, env, `sudo -n true`, data on disk, network). Missing → stop and ask, or switch machine, before spending calls.
-- Installs only in an isolated env; system packages simulated first; `sudo` is the user's (give the command).
+## 4. Environment and shell
+- **Pre-flight** is the first call: the project's micromamba env (`~/micromamba/envs/<repo-dir>/bin/`; tools are not on PATH), data on disk, network, `sudo -n true` if needed. Missing → stop and ask.
+- Installs only in the project env; `sudo` is the user's (give the command).
 - Absolute paths in prompts and briefs. Search `~/projects` before `/`; never `find /`.
-- Every `curl`: `-sf --max-time 30`. An HTTP error fails; it is never saved as a file.
-- Kill by PID, never `pkill -f <pattern>` (it can match the agent's own shell).
-- Runs > 2 min: in background, report progress/RSS after 2 min; a flat line = stalled, stop it.
+- Every `curl`: `-sf --max-time 30`; an HTTP error fails, it is never saved as a file.
+- Kill by PID, never `pkill -f <pattern>`.
+- Runs > 2 min: in background, report progress after 2 min; a flat line = stalled, stop it.
 - Scripts that parse text: `LC_ALL=C`, plain `grep -E`; print the hit count before trusting a 0.
+- Every script with an output or exit-code contract gets a fixture test before it is used.
 
-## 4. Git
-- The agent runs `git add` + `git commit` for the files it changed: short message, **no `Co-Authored-By`** or other attribution.
-- The agent **never pushes**: it ends with the exact `git push` command.
-- Commit only files the session touched (`git commit -- <paths>`).
-- Workflow state (`STATE.md`, `notes/`, `LESSONS.md`, repo skills) is tracked, except: repo owned by someone else → `.git/info/exclude`; public repo whose notes hold unpublished work → `notes/` stays ignored, only `LESSONS.md` (privacy-clean) is tracked. Check `gh repo view --json visibility` before changing what a repo tracks.
+## 5. Git and files
+- **The user commits and pushes.** Never run `git add`, `commit`, `amend`, `reset` or `push` unless asked in that moment. At the end propose **one** message, one line `type(scope): description`, for all uncommitted changes.
+- Workflow and handoff markdown (`_agent/`, notes about the session, a repo's `CLAUDE.md`) is local: gitignored when created, never committed. Project docs (README, ADR, formats, tests) are tracked.
+- Session data stays in `~/.local/share/flow/`. Only generic lessons and aggregate numbers reach a public repo: no names, no `/home/<user>` paths (write `~`), no patient, lab or unpublished data.
 
-## 5. Self-improvement — TOP PRIORITY, ALWAYS
-- Every reply ends with one line: `Flow: <evidence from this session> → <one concrete process change>`.
-  Evidence = tool calls or subagents spent, checks that changed nothing, rework, errors, user corrections.
-- A kept change becomes one line in the repo's `LESSONS.md` (format: flow `docs/lessons_format.md`) at handoff. Seen again → raise `seen`.
-- Repo-only rules go in the repo's own files the same session. General ones wait for consolidation in flow (`seen ≥ 2`, user confirms, or one hit cost ≥ 1 session).
-
-## 6. State and handoff
-- `STATE.md` ≤ 40 lines: phase, "next session" block (goal, done-when, call budget, decision at stake), open questions each with owner and date.
-- A full prompt only at kickoff or phase change; otherwise the start skill reads `STATE.md` and nothing else until a step needs it.
-- **Start:** pre-flight, read state, say phase + done-when + plan in ≤ 6 lines. Nothing new since last time → light session: run the routine checks, log, stop.
-- **Handoff:** `ls` every artifact declared done; update `STATE.md`, session log (done / not done / calls / subagents), `LESSONS.md`; commit; print the push command.
-- Size caps on state files, checked with `wc -c`; over the cap → merge and move detail out.
-
-## 7. Check ladder and facts
-- Climb only when the rung below cannot answer: (1) local files and earlier evidence (never re-check a fact marked verified) → (2) script, API + `grep` → (3) subagent → (4) the user.
+## 6. Check ladder and facts
+- Climb only when the rung below cannot answer: (1) local files and earlier evidence → (2) script, API + `grep` → (3) subagent → (4) the user.
 - A deterministic check (script, test, `grep -c`, `ls`) beats a model's judgement; write one when the same check runs twice.
-- Tag facts in state files: `[F:path]` from a file, `[U]` user said, `[I]` inference. `unknown` beats an estimate. An `[I]` alone never decides.
+- Tag facts in state files: `[F:path]` from a file, `[U]` user said, `[I]` inference. `unknown` beats an estimate.
 - IDs (papers, datasets, commits, issues) only from a file or an API response, never from memory; print the title next to the ID.
 
 ## Changelog
-- v2.0 (2026-11-30): moved to the flow repo; adds §6 state/handoff, §7 facts and IDs, shell rules from the first collection (`lessons/gbm-asgr2.md`); research rules moved to `modules/research.md`; repo copies retired.
-- v1.3 (2026-11-27): light fetch, hypothesis loop, prompt feedback (now in `modules/research.md`).
+- v3.0 (2026-12-12): measured loop (ADR 0002): hooks + `/start` `/end` `/flow-review`; `Flow:` line, lesson notebooks and `collect.sh` removed; workflow state local (global rule); micromamba pre-flight.
+- v2.1 (2026-12-12): the user commits; the agent only proposes one commit message.
+- v2.0 (2026-11-30): moved to the flow repo; state/handoff, facts and IDs, shell rules.

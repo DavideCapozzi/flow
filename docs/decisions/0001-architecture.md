@@ -1,6 +1,6 @@
 # ADR 0001 — Architecture of flow
 
-Date: 2026-11-30 · Status: accepted · Revisable defaults marked *(rev)*.
+Date: 2026-11-30 · Status: superseded by ADR 0002 (2026-12-12) · Revisable defaults marked *(rev)*.
 
 ## Context
 Rules for Claude Code sessions lived in one canonical file copied (gitignored) into each repo;

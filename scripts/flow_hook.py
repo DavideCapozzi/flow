@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""flow loop: measure every Claude Code session, ask for the done-when verdict, report per prompt and repo.
+
+Hooks (installed globally by scripts/install.sh; stdin = hook payload, stdout goes into Claude's context):
+  flow_hook.py session-start     ingest unmeasured transcripts; one-line summary of the last session here,
+                                 a request to ask its done-when verdict if missing, the next-session prompt
+  flow_hook.py prompt            silent below FLOW_CTX_LIMIT; above it, one line: finish the step, then /end
+CLI:
+  flow_hook.py ingest [--days 60]          measure transcripts not yet in the store
+  flow_hook.py now [--cwd DIR]             metrics of the newest session of DIR (used by /end)
+  flow_hook.py verdict SID|latest yes|partial|no [--note TEXT] [--cwd DIR]
+  flow_hook.py note TEXT                   a workflow note or an applied review change
+  flow_hook.py report [--days 14]          per repo and per prompt, with REVIEW flags (used by /flow-review)
+
+Store: $FLOW_DATA/records.jsonl (default ~/.local/share/flow), outside every repo. Never commit it.
+Env: FLOW_CTX_LIMIT (tokens, default 250000), FLOW_DATA, CLAUDE_PROJECTS (~/.claude/projects),
+FLOW_PROJECTS_DIR (~/projects), FLOW_PROMPTS_DIR (~/projects/prompts). Hooks never fail: errors exit 0.
+"""
+
+import argparse
+import collections
+import datetime as dt
+import json
+import os
+import re
+import statistics
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import measure  # noqa: E402
+
+HOME = Path.home()
+SELF = Path(__file__).resolve()
+VERDICTS = ("yes", "partial", "no")
+BUDGET = re.compile(r"(?:budget|≤|<=)\D{0,12}?(\d+)\s*(?:tool\s*)?call", re.I)
+NEXT_PROMPT = Path("_agent") / "NEXT_SESSION.md"
+YES_MIN = 0.70  # a prompt or repo below this done rate (>= 2 verdicts) is flagged for review
+
+
+def env_path(name, default):
+    return Path(os.environ.get(name) or default).expanduser()
+
+
+def cfg():
+    return {
+        "data": env_path("FLOW_DATA", HOME / ".local/share/flow"),
+        "root": env_path("CLAUDE_PROJECTS", HOME / ".claude/projects"),
+        "projects": env_path("FLOW_PROJECTS_DIR", HOME / "projects"),
+        "prompts": env_path("FLOW_PROMPTS_DIR", HOME / "projects/prompts"),
+        "limit": int(os.environ.get("FLOW_CTX_LIMIT") or 250_000),
+    }
+
+
+def k(n):
+    return f"{round(n / 1000)}k"
+
+
+# ---------- store ----------
+def load(c):
+    sessions, verdicts, notes = {}, {}, []
+    f = c["data"] / "records.jsonl"
+    if f.is_file():
+        for line in f.read_text(errors="replace").splitlines():
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            t = r.get("type")
+            if t == "session":
+                sessions[r["session"]] = r
+            elif t == "verdict":
+                verdicts[r["session"]] = r
+            elif t == "note":
+                notes.append(r)
+    return sessions, verdicts, notes
+
+
+def append(c, records):
+    if not records:
+        return
+    c["data"].mkdir(parents=True, exist_ok=True)
+    with (c["data"] / "records.jsonl").open("a") as fh:
+        for r in records:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+def budget_of(ref, cwd, prompts):
+    if not ref:
+        return None
+    p = Path(ref).expanduser()
+    for cand in (p, Path(cwd or ".") / p, prompts / p.name):
+        try:
+            if cand.is_file():
+                m = BUDGET.search(cand.read_text(errors="replace")[:20_000])
+                return int(m.group(1)) if m else None
+        except OSError:
+            continue
+    return None
+
+
+def record_of(path, c, cwd=None):
+    s = measure.parse_session(path, c["projects"])
+    s.pop("models", None)
+    s.update(type="session", session=path.stem, size=path.stat().st_size,
+             budget=budget_of(s["start_ref"], cwd or (c["projects"] / (s["repo"] or "")), c["prompts"]))
+    return s
+
+
+def ingest(c, days=60, skip=None):
+    sessions, _, _ = load(c)
+    cutoff = time.time() - days * 86400
+    new = []
+    for f in sorted(c["root"].glob("*/*.jsonl")):
+        st = f.stat()
+        if f.stem == skip or st.st_mtime < cutoff or sessions.get(f.stem, {}).get("size") == st.st_size:
+            continue
+        new.append(record_of(f, c))
+    append(c, new)
+    return len(new)
+
+
+# ---------- context ----------
+def tail_ctx(path, tail=4_000_000):
+    """Context tokens of the last main-chain reply, reading only the end of the transcript."""
+    with open(path, "rb") as fh:
+        size = fh.seek(0, 2)
+        fh.seek(max(0, size - tail))
+        lines = fh.read().decode(errors="replace").splitlines()
+    for line in reversed(lines[1:] if size > tail else lines):
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if r.get("type") == "assistant" and not r.get("isSidechain"):
+            u = (r.get("message") or {}).get("usage")
+            if u:
+                return measure.ctx_tokens(u)
+    return 0
+
+
+def project_folder(c, cwd):
+    return c["root"] / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+
+
+def latest_transcript(c, cwd):
+    files = sorted(project_folder(c, cwd).glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+    return files[-1] if files else None
+
+
+# ---------- hooks ----------
+def hook_session_start(c, payload):
+    if payload.get("source") == "compact":
+        return ""
+    sid, cwd = payload.get("session_id"), payload.get("cwd") or os.getcwd()
+    ingest(c, skip=sid)
+    sessions, verdicts, _ = load(c)
+    repo = measure.repo_of(cwd, c["projects"])
+    mine = [s for s in sessions.values() if s.get("repo") == repo and s["session"] != sid and s.get("ctx_end")]
+    out = []
+    if mine:
+        last = max(mine, key=lambda s: s.get("end") or "")
+        v = verdicts.get(last["session"], {}).get("verdict")
+        out.append(f"[flow] last session in {repo} ({(last.get('end') or '')[:10]}): {last['tools']} tool calls, "
+                   f"context at end {k(last['ctx_end'])}, closed: {last.get('close') or 'no'}, "
+                   f"done-when: {v or 'not recorded'}.")
+        recent = (last.get("end") or "")[:10] >= (dt.date.today() - dt.timedelta(days=14)).isoformat()
+        if not v and last["tools"] >= 10 and recent:
+            out.append("[flow] Before other work, ask the user in ONE AskUserQuestion whether that session met its "
+                       "done-when (yes / partial / no), then run: "
+                       f"python3 {SELF} verdict {last['session']} <answer>")
+    nxt = Path(cwd) / NEXT_PROMPT
+    if nxt.is_file():
+        day = dt.date.fromtimestamp(nxt.stat().st_mtime).isoformat()
+        out.append(f"[flow] next-session prompt: {NEXT_PROMPT} ({day}); offer to run it (/start).")
+    return "\n".join(out)
+
+
+def hook_prompt(c, payload):
+    path = payload.get("transcript_path")
+    if not path or not Path(path).is_file():
+        return ""
+    ctx = tail_ctx(path)
+    if ctx < c["limit"]:
+        return ""
+    return (f"[flow] context {k(ctx)} >= {k(c['limit'])}: finish the current step only, then tell the user "
+            "to run /end (or this repo's end skill) and continue in a new session.")
+
+
+# ---------- report ----------
+def med(xs):
+    return int(statistics.median(xs)) if xs else 0
+
+
+def group_line(name, ss, verdicts, limit):
+    vs = [verdicts[s["session"]]["verdict"] for s in ss if s["session"] in verdicts]
+    yes = vs.count("yes") / len(vs) if vs else None
+    budgeted = [s for s in ss if s.get("budget")]
+    over = sum(s["tools"] > s["budget"] for s in budgeted)
+    closed = sum(bool(s.get("close")) or s["session"] in verdicts for s in ss) / len(ss)
+    flags = []
+    if yes is not None and len(vs) >= 2 and yes < YES_MIN:
+        flags.append(f"done {yes:.0%} < {YES_MIN:.0%}")
+    if med([s["ctx_end"] for s in ss]) >= limit:
+        flags.append("median context over limit")
+    if budgeted and over / len(budgeted) >= 0.5:
+        flags.append("over budget in half the sessions")
+    line = (f"{name}\tn {len(ss)}\tverdicts {len(vs)} (yes {vs.count('yes')}, partial {vs.count('partial')}, "
+            f"no {vs.count('no')})\ttools med {med([s['tools'] for s in ss])}\tover budget {over}/{len(budgeted)}"
+            f"\tctx end med {k(med([s['ctx_end'] for s in ss]))}\tclosed or judged {closed:.0%}"
+            f"\tinterrupts {sum(s.get('interrupts', 0) for s in ss)}")
+    return ("REVIEW " if flags else "") + line + (f"\t[{'; '.join(flags)}]" if flags else "")
+
+
+def report(c, days):
+    ingest(c)
+    sessions, verdicts, notes = load(c)
+    since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    ss = [s for s in sessions.values() if s.get("ctx_end") and (s.get("end") or "")[:10] >= since]
+    if not ss:
+        return f"no sessions in the last {days} days"
+    out = [f"# flow report, last {days} days, {len(ss)} sessions, context limit {k(c['limit'])}", "## by repo"]
+    by_repo, by_prompt = collections.defaultdict(list), collections.defaultdict(list)
+    for s in ss:
+        by_repo[s.get("repo") or "?"].append(s)
+        if s.get("start_ref"):
+            by_prompt[re.sub(r"_v[\d.]+\.md$|\.md$", "", Path(s["start_ref"]).name)].append(s)
+    out += [group_line(r, v, verdicts, c["limit"]) for r, v in sorted(by_repo.items(), key=lambda kv: -len(kv[1]))]
+    out.append("## by start prompt (version suffix dropped)")
+    out += [group_line(p, v, verdicts, c["limit"]) for p, v in sorted(by_prompt.items(), key=lambda kv: -len(kv[1]))]
+    out.append("## all")
+    out.append(group_line("ALL", ss, verdicts, c["limit"]))
+    recent = [n for n in notes if (n.get("ts") or "")[:10] >= since]
+    out.append(f"## notes ({len(recent)})")
+    out += [f"- {n['ts'][:10]} {n.get('repo') or ''}: {n['text']}" for n in recent[-20:]]
+    return "\n".join(out)
+
+
+def now_line(c, cwd):
+    f = latest_transcript(c, cwd)
+    if not f:
+        return "no transcript for this folder"
+    s = record_of(f, c, cwd)
+    return (f"session {s['session']}: {s['tools']} tool calls (budget {s['budget'] or 'none'}), "
+            f"{s['prompts']} prompts, {s['interrupts']} interrupts, context {k(s['ctx_end'])} "
+            f"(peak {k(s['ctx_peak'])}), {s['compactions']} compactions, start: {s['start_ref'] or s['start_type']}")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("session-start")
+    sub.add_parser("prompt")
+    p = sub.add_parser("ingest")
+    p.add_argument("--days", type=int, default=60)
+    p = sub.add_parser("now")
+    p.add_argument("--cwd", default=os.getcwd())
+    p = sub.add_parser("verdict")
+    p.add_argument("session")
+    p.add_argument("verdict", choices=VERDICTS)
+    p.add_argument("--note", default="")
+    p.add_argument("--cwd", default=os.getcwd())
+    p = sub.add_parser("note")
+    p.add_argument("text")
+    p.add_argument("--cwd", default=os.getcwd())
+    p = sub.add_parser("report")
+    p.add_argument("--days", type=int, default=14)
+    a = ap.parse_args(argv)
+    c = cfg()
+
+    if a.cmd in ("session-start", "prompt"):
+        try:
+            payload = json.load(sys.stdin)
+            out = (hook_session_start if a.cmd == "session-start" else hook_prompt)(c, payload)
+        except Exception as e:  # a hook must never block a session
+            out = f"[flow] hook error ({type(e).__name__}); run: python3 {SELF} ingest" if a.cmd == "session-start" else ""
+        if out:
+            print(out)
+        return 0
+    ts = dt.datetime.now().isoformat(timespec="seconds")
+    if a.cmd == "ingest":
+        print(f"ingested {ingest(c, a.days)} transcripts into {c['data'] / 'records.jsonl'}")
+    elif a.cmd == "now":
+        print(now_line(c, a.cwd))
+    elif a.cmd == "verdict":
+        sid = a.session
+        if sid == "latest":
+            f = latest_transcript(c, a.cwd)
+            if not f:
+                print("no transcript for this folder", file=sys.stderr)
+                return 1
+            sid = f.stem
+        repo = measure.repo_of(a.cwd, c["projects"])
+        append(c, [{"type": "verdict", "session": sid, "verdict": a.verdict, "ts": ts, "repo": repo}])
+        if a.note:
+            append(c, [{"type": "note", "session": sid, "text": a.note, "ts": ts, "repo": repo}])
+        print(f"recorded {a.verdict} for {sid}")
+    elif a.cmd == "note":
+        append(c, [{"type": "note", "text": a.text, "ts": ts, "repo": measure.repo_of(a.cwd, c["projects"])}])
+        print("noted")
+    elif a.cmd == "report":
+        print(report(c, a.days))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
