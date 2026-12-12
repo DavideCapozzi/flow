@@ -41,6 +41,38 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(json.loads((claude / "settings.json").read_text()), original)
             self.assertFalse((claude / "skills" / "start").exists())
 
+    def test_data_dir_moves_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "claude").mkdir()
+            (t / "old").mkdir()
+            (t / "flow-data").mkdir()
+            (t / "old" / "records.jsonl").write_text('{"type": "note", "text": "x", "ts": "2026-12-12"}\n')
+            env = {**os.environ, "CLAUDE_DIR": str(t / "claude"), "FLOW_DATA": str(t / "old"),
+                   "CLAUDE_PROJECTS": str(t / "none")}
+            subprocess.run(["bash", str(SCRIPT), "--data", str(t / "flow-data")], env=env, check=True,
+                           capture_output=True)
+            s = json.loads((t / "claude" / "settings.json").read_text())
+            self.assertEqual(s["env"]["FLOW_DATA"], str(t / "flow-data"))
+            self.assertEqual([p.name.startswith("records-") for p in (t / "flow-data").iterdir()], [True])
+            self.assertEqual(list((t / "old").iterdir()), [])
+
+    def test_init_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "demo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            env = {**os.environ, "FLOW_OFFLINE": "1"}
+            init = SCRIPT.parent / "init.sh"
+            out = subprocess.run(["bash", str(init), str(repo)], env=env, capture_output=True, text=True, check=True).stdout
+            self.assertIn("created progress.json", out)
+            self.assertIn("progress.json: OK", out)
+            p = json.loads((repo / "progress.json").read_text())
+            self.assertEqual(p["title"], "demo")
+            again = subprocess.run(["bash", str(init), str(repo)], env=env, capture_output=True, text=True, check=True).stdout
+            self.assertNotIn("created", again)
+            self.assertEqual((repo / ".gitignore").read_text(), "_agent/\n")
+
 
 if __name__ == "__main__":
     unittest.main()

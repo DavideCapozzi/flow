@@ -1,20 +1,25 @@
-# flow — rules for Claude Code sessions (v3.0, 2026-12-12)
+# flow — rules for Claude Code sessions (v3.1, 2026-12-12)
 
 Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The user's global
 `~/.claude/CLAUDE.md` and the repo's `CLAUDE.md` win where they are stricter. Work-type modules:
-`modules/<type>.md`, read only when the repo says so. Design and thresholds: `docs/decisions/0002-measured-loop.md`.
+`modules/<type>.md`, read only when the repo says so. Design: ADR 0002 (measured loop), ADR 0003 (shared state).
 
 ## 1. The session loop
 - **Measured for free.** A global SessionStart hook measures every earlier session (tool calls, context
-  at end, compactions, interrupts, calls vs budget) into `~/.local/share/flow/records.jsonl`. Nobody has
-  to remember anything for the numbers to exist.
-- **Start** (`/start`): pre-flight, read only the prompt or `_agent/NEXT_SESSION.md`, state goal,
+  at end, compactions, interrupts, calls vs budget) into `$FLOW_DATA/records-<host>.jsonl`, keyed by the
+  repo's git remote. `FLOW_DATA` is a clone of the private `flow-data` repo, so laptop and workstation merge.
+- **One shared state per repo: `progress.json`** (tracked; schema `scripts/progress.py`, template
+  `templates/progress.json`): phase, milestones, next steps, the next session's handoff, open decisions.
+  It replaces `STATUS.md` and `NEXT_SESSION.md`; `_agent/` stays local for scratch. New repo: `scripts/init.sh <dir>`.
+- **Sync.** In a repo with `progress.json` the start hook fetches: remote ahead → pull before editing;
+  `decision` issues (answers from the dashboard) → apply them first. Push before switching machine.
+- **Start** (`/start`): pre-flight, read only the prompt or the `progress.json` handoff, state goal,
   done-when, budget, plan in ≤ 6 lines; wait for the OK. If the hook asks for the previous verdict, ask it first.
 - **Every prompt** names a runnable done-when and a call budget (`templates/prompt.md`).
 - **Context.** Above `FLOW_CTX_LIMIT` (250k) the hook says so on each prompt: finish the current step,
   then `/end` and a new session. Never start a new step above the limit.
 - **End** (`/end`): measure, judge done-when with the user (yes / partial / no), one generic lesson as a
-  note, write `_agent/NEXT_SESSION.md` from the template, propose one commit message.
+  note, update `progress.json` and run its check (`--public` in a public repo), propose one commit message.
 - **Review** (`/flow-review`, weekly, in this repo): the report flags prompts and repos under threshold;
   at most 3 changes, applied after the user's OK, each logged as a note.
 
@@ -42,8 +47,9 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 
 ## 5. Git and files
 - **The user commits and pushes.** Never run `git add`, `commit`, `amend`, `reset` or `push` unless asked in that moment. At the end propose **one** message, one line `type(scope): description`, for all uncommitted changes.
-- Workflow and handoff markdown (`_agent/`, notes about the session, a repo's `CLAUDE.md`) is local: gitignored when created, never committed. Project docs (README, ADR, formats, tests) are tracked.
-- Session data stays in `~/.local/share/flow/`. Only generic lessons and aggregate numbers reach a public repo: no names, no `/home/<user>` paths (write `~`), no patient, lab or unpublished data.
+- Workflow and handoff markdown (`_agent/`, notes about the session, a repo's `CLAUDE.md`) is local: gitignored when created, never committed. Tracked: `progress.json` (the shared state) and project docs (README, ADR, formats, tests).
+- Visibility follows content: a repo whose state or code reveals patients, lab data, unpublished results, controlled-access data or other people's work is private; otherwise it may be public. Only the user changes visibility; repos owned by others are never managed.
+- Session records stay in `FLOW_DATA` (private). A public repo gets only generic text and aggregate numbers: no names, no `/home/<user>` paths (write `~`), no patient, lab or unpublished data.
 
 ## 6. Check ladder and facts
 - Climb only when the rung below cannot answer: (1) local files and earlier evidence → (2) script, API + `grep` → (3) subagent → (4) the user.
@@ -52,6 +58,7 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - IDs (papers, datasets, commits, issues) only from a file or an API response, never from memory; print the title next to the ID.
 
 ## Changelog
+- v3.1 (2026-12-12): tracked `progress.json` as the one shared state; per-host records keyed by git remote; sync and decision issues at start; visibility follows content (ADR 0003).
 - v3.0 (2026-12-12): measured loop (ADR 0002): hooks + `/start` `/end` `/flow-review`; `Flow:` line, lesson notebooks and `collect.sh` removed; workflow state local (global rule); micromamba pre-flight.
 - v2.1 (2026-12-12): the user commits; the agent only proposes one commit message.
 - v2.0 (2026-11-30): moved to the flow repo; state/handoff, facts and IDs, shell rules.

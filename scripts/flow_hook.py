@@ -12,7 +12,11 @@ CLI:
   flow_hook.py note TEXT                   a workflow note or an applied review change
   flow_hook.py report [--days 14]          per repo and per prompt, with REVIEW flags (used by /flow-review)
 
-Store: $FLOW_DATA/records.jsonl (default ~/.local/share/flow), outside every repo. Never commit it.
+Store: $FLOW_DATA/records-<host>.jsonl, one file per machine (default ~/.local/share/flow, outside every
+repo; point FLOW_DATA at a clone of the private flow-data repo to merge machines). Never in a public repo.
+A repo is identified by its git remote (owner/name), so laptop and workstation sessions merge.
+In a repo with progress.json the start hook also runs `git fetch` and lists open `decision` issues
+(FLOW_OFFLINE=1 skips both).
 Env: FLOW_CTX_LIMIT (tokens, default 250000), FLOW_DATA, CLAUDE_PROJECTS (~/.claude/projects),
 FLOW_PROJECTS_DIR (~/projects), FLOW_PROMPTS_DIR (~/projects/prompts). Hooks never fail: errors exit 0.
 """
@@ -23,19 +27,24 @@ import datetime as dt
 import json
 import os
 import re
+import socket
 import statistics
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import measure  # noqa: E402
+import progress  # noqa: E402
 
 HOME = Path.home()
 SELF = Path(__file__).resolve()
 VERDICTS = ("yes", "partial", "no")
 BUDGET = re.compile(r"(?:budget|≤|<=)\D{0,12}?(\d+)\s*(?:tool\s*)?call", re.I)
-NEXT_PROMPT = Path("_agent") / "NEXT_SESSION.md"
+NEXT_PROMPT = Path("_agent") / "NEXT_SESSION.md"  # legacy handoff, read only when progress.json is missing
+HOST = re.sub(r"[^\w.-]", "-", socket.gethostname()) or "host"
+_REPO_IDS = {}
 YES_MIN = 0.70  # a prompt or repo below this done rate (>= 2 verdicts) is flagged for review
 
 
@@ -58,10 +67,17 @@ def k(n):
 
 
 # ---------- store ----------
+def store_file(c):
+    own, legacy = c["data"] / f"records-{HOST}.jsonl", c["data"] / "records.jsonl"
+    if legacy.is_file() and not own.exists():
+        legacy.rename(own)
+    return own
+
+
 def load(c):
     sessions, verdicts, notes = {}, {}, []
-    f = c["data"] / "records.jsonl"
-    if f.is_file():
+    store_file(c)
+    for f in sorted(c["data"].glob("records*.jsonl")):
         for line in f.read_text(errors="replace").splitlines():
             try:
                 r = json.loads(line)
@@ -81,7 +97,7 @@ def append(c, records):
     if not records:
         return
     c["data"].mkdir(parents=True, exist_ok=True)
-    with (c["data"] / "records.jsonl").open("a") as fh:
+    with store_file(c).open("a") as fh:
         for r in records:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
 
@@ -100,10 +116,32 @@ def budget_of(ref, cwd, prompts):
     return None
 
 
+def repo_id(cwd):
+    """owner/name from the git remote of cwd, or None (no repo, no remote, folder gone)."""
+    if not cwd:
+        return None
+    cwd = str(cwd)
+    if cwd not in _REPO_IDS:
+        url = ""
+        if Path(cwd).is_dir():
+            try:
+                url = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"], capture_output=True,
+                                     text=True, timeout=3).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                pass
+        m = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url)
+        _REPO_IDS[cwd] = m.group(1) if m else None
+    return _REPO_IDS[cwd]
+
+
+def key_of(s):
+    return s.get("repo_id") or s.get("repo") or "?"
+
+
 def record_of(path, c, cwd=None):
     s = measure.parse_session(path, c["projects"])
     s.pop("models", None)
-    s.update(type="session", session=path.stem, size=path.stat().st_size,
+    s.update(type="session", session=path.stem, size=path.stat().st_size, host=HOST, repo_id=repo_id(s.pop("cwd")),
              budget=budget_of(s["start_ref"], cwd or (c["projects"] / (s["repo"] or "")), c["prompts"]))
     return s
 
@@ -114,8 +152,9 @@ def ingest(c, days=60, skip=None):
     new = []
     for f in sorted(c["root"].glob("*/*.jsonl")):
         st = f.stat()
-        if f.stem == skip or st.st_mtime < cutoff or sessions.get(f.stem, {}).get("size") == st.st_size:
-            continue
+        old = sessions.get(f.stem, {})
+        if f.stem == skip or st.st_mtime < cutoff or (old.get("size") == st.st_size and "host" in old):
+            continue  # records written before hosts/repo ids existed lack "host": measured again once
         new.append(record_of(f, c))
     append(c, new)
     return len(new)
@@ -156,13 +195,15 @@ def hook_session_start(c, payload):
     sid, cwd = payload.get("session_id"), payload.get("cwd") or os.getcwd()
     ingest(c, skip=sid)
     sessions, verdicts, _ = load(c)
-    repo = measure.repo_of(cwd, c["projects"])
-    mine = [s for s in sessions.values() if s.get("repo") == repo and s["session"] != sid and s.get("ctx_end")]
+    rid = repo_id(cwd)
+    repo = rid or measure.repo_of(cwd, c["projects"])
+    mine = [s for s in sessions.values() if key_of(s) == repo and s["session"] != sid and s.get("ctx_end")]
     out = []
     if mine:
         last = max(mine, key=lambda s: s.get("end") or "")
         v = verdicts.get(last["session"], {}).get("verdict")
-        out.append(f"[flow] last session in {repo} ({(last.get('end') or '')[:10]}): {last['tools']} tool calls, "
+        out.append(f"[flow] last session in {repo} ({(last.get('end') or '')[:10]}, {last.get('host') or HOST}): "
+                   f"{last['tools']} tool calls, "
                    f"context at end {k(last['ctx_end'])}, closed: {last.get('close') or 'no'}, "
                    f"done-when: {v or 'not recorded'}.")
         recent = (last.get("end") or "")[:10] >= (dt.date.today() - dt.timedelta(days=14)).isoformat()
@@ -170,11 +211,46 @@ def hook_session_start(c, payload):
             out.append("[flow] Before other work, ask the user in ONE AskUserQuestion whether that session met its "
                        "done-when (yes / partial / no), then run: "
                        f"python3 {SELF} verdict {last['session']} <answer>")
-    nxt = Path(cwd) / NEXT_PROMPT
-    if nxt.is_file():
+    prog, nxt = Path(cwd) / "progress.json", Path(cwd) / NEXT_PROMPT
+    if prog.is_file():
+        try:
+            out.append("[flow] " + progress.summary(progress.load(prog)) + ". Handoff in progress.json: /start.")
+        except (OSError, ValueError, AttributeError, TypeError):
+            out.append(f"[flow] progress.json is unreadable: python3 {SELF.parent / 'progress.py'} check")
+        if not os.environ.get("FLOW_OFFLINE"):
+            out += remote_lines(cwd)
+    elif nxt.is_file():
         day = dt.date.fromtimestamp(nxt.stat().st_mtime).isoformat()
         out.append(f"[flow] next-session prompt: {NEXT_PROMPT} ({day}); offer to run it (/start).")
     return "\n".join(out)
+
+
+def remote_lines(cwd, timeout=5):
+    """Other machine or dashboard changed something: commits to pull, decisions answered as issues."""
+    out = []
+    try:
+        subprocess.run(["git", "-C", cwd, "fetch", "--quiet"], capture_output=True, timeout=timeout)
+        r = subprocess.run(["git", "-C", cwd, "rev-list", "--count", "--left-right", "HEAD...@{u}"],
+                           capture_output=True, text=True, timeout=3)
+        ahead, behind = map(int, r.stdout.split()) if r.returncode == 0 else (0, 0)
+        if behind:
+            out.append(f"[flow] remote is {behind} commit(s) ahead (other machine or dashboard): propose "
+                       "`git pull` to the user before editing anything.")
+        if ahead:
+            out.append(f"[flow] {ahead} local commit(s) not pushed: remind the user to push before switching machine.")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    try:
+        r = subprocess.run(["gh", "issue", "list", "--label", "decision", "--state", "open", "--json",
+                            "number,title", "--limit", "20"], cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        issues = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
+        if issues:
+            listed = "; ".join(f"#{i['number']} {i['title'][:80]}" for i in issues)
+            out.append(f"[flow] decisions taken in the dashboard: {listed}. Apply each to progress.json and the "
+                       "repo files, then propose closing the issue (gh issue close N).")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return out
 
 
 def hook_prompt(c, payload):
@@ -220,10 +296,12 @@ def report(c, days):
     ss = [s for s in sessions.values() if s.get("ctx_end") and (s.get("end") or "")[:10] >= since]
     if not ss:
         return f"no sessions in the last {days} days"
-    out = [f"# flow report, last {days} days, {len(ss)} sessions, context limit {k(c['limit'])}", "## by repo"]
+    hosts = collections.Counter(s.get("host") or "?" for s in ss)
+    out = [f"# flow report, last {days} days, {len(ss)} sessions "
+           f"({', '.join(f'{h} {n}' for h, n in hosts.most_common())}), context limit {k(c['limit'])}", "## by repo"]
     by_repo, by_prompt = collections.defaultdict(list), collections.defaultdict(list)
     for s in ss:
-        by_repo[s.get("repo") or "?"].append(s)
+        by_repo[key_of(s)].append(s)
         if s.get("start_ref"):
             by_prompt[re.sub(r"_v[\d.]+\.md$|\.md$", "", Path(s["start_ref"]).name)].append(s)
     out += [group_line(r, v, verdicts, c["limit"]) for r, v in sorted(by_repo.items(), key=lambda kv: -len(kv[1]))]
@@ -280,7 +358,7 @@ def main(argv=None):
         return 0
     ts = dt.datetime.now().isoformat(timespec="seconds")
     if a.cmd == "ingest":
-        print(f"ingested {ingest(c, a.days)} transcripts into {c['data'] / 'records.jsonl'}")
+        print(f"ingested {ingest(c, a.days)} transcripts into {store_file(c)}")
     elif a.cmd == "now":
         print(now_line(c, a.cwd))
     elif a.cmd == "verdict":
@@ -291,13 +369,14 @@ def main(argv=None):
                 print("no transcript for this folder", file=sys.stderr)
                 return 1
             sid = f.stem
-        repo = measure.repo_of(a.cwd, c["projects"])
-        append(c, [{"type": "verdict", "session": sid, "verdict": a.verdict, "ts": ts, "repo": repo}])
+        repo = repo_id(a.cwd) or measure.repo_of(a.cwd, c["projects"])
+        append(c, [{"type": "verdict", "session": sid, "verdict": a.verdict, "ts": ts, "repo": repo, "host": HOST}])
         if a.note:
             append(c, [{"type": "note", "session": sid, "text": a.note, "ts": ts, "repo": repo}])
         print(f"recorded {a.verdict} for {sid}")
     elif a.cmd == "note":
-        append(c, [{"type": "note", "text": a.text, "ts": ts, "repo": measure.repo_of(a.cwd, c["projects"])}])
+        append(c, [{"type": "note", "text": a.text, "ts": ts, "host": HOST,
+                    "repo": repo_id(a.cwd) or measure.repo_of(a.cwd, c["projects"])}])
         print("noted")
     elif a.cmd == "report":
         print(report(c, a.days))

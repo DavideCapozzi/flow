@@ -59,7 +59,7 @@ def repo_of(cwd, projects_dir):
 
 def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE_DEFAULT)):
     s = {
-        "file": path.name, "repo": None, "start": None, "end": None, "tools": set(), "prompts": 0,
+        "file": path.name, "repo": None, "cwd": None, "start": None, "end": None, "tools": set(), "prompts": 0,
         "interrupts": 0, "ctx_end": 0, "ctx_peak": 0, "compactions": 0, "close": "", "start_type": "", "start_ref": "",
         "models": collections.Counter(),
     }
@@ -76,7 +76,7 @@ def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE
             s["start"] = s["start"] or ts
             s["end"] = ts
         if s["repo"] is None and row.get("cwd"):
-            s["repo"] = repo_of(row["cwd"], projects_dir)
+            s["repo"], s["cwd"] = repo_of(row["cwd"], projects_dir), row["cwd"]
         if kind == "system" and row.get("subtype") == "compact_boundary":
             s["compactions"] += 1
         msg = row.get("message") if isinstance(row.get("message"), dict) else {}

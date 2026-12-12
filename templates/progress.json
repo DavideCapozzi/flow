@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "title": "<project title>",
+  "phase": "<current phase>",
+  "updated": "2026-01-01",
+  "milestones": [
+    {"name": "<milestone 1>", "status": "active", "weight": 1},
+    {"name": "<milestone 2>", "status": "todo", "weight": 1}
+  ],
+  "next": ["<next step 1>", "<next step 2>"],
+  "handoff": {
+    "goal": "<what the next session changes>",
+    "done_when": "<runnable check: test command, ls of an artifact, grep -c with expected count>",
+    "budget": 30,
+    "read": ["<file:section to read first>"],
+    "skip": "<what not to re-check>"
+  },
+  "decisions": [
+    {"id": "Q1", "question": "<question>", "options": ["<a>", "<b>"], "due": null, "answer": null}
+  ]
+}

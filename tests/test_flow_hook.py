@@ -48,7 +48,7 @@ class FlowHookTest(unittest.TestCase):
         (self.folder / "cur.jsonl").write_text("\n".join(map(json.dumps, rows(TODAY, cwd, [270_000], 0))))
         os.utime(self.folder / "old.jsonl", (0, 0))  # mtime 1970: outside the ingest window
         self.env = {"FLOW_DATA": str(t / "data"), "CLAUDE_PROJECTS": str(root), "FLOW_PROJECTS_DIR": str(self.projects),
-                    "FLOW_PROMPTS_DIR": str(prompts), "FLOW_CTX_LIMIT": "250000"}
+                    "FLOW_PROMPTS_DIR": str(prompts), "FLOW_CTX_LIMIT": "250000", "FLOW_OFFLINE": "1"}
         self.saved = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
 
@@ -106,6 +106,25 @@ class FlowHookTest(unittest.TestCase):
         self.assertIn("done 0% < 70%", line)
         self.assertIn("scope too wide", rep)
         self.assertNotIn("old", [x.split("\t")[0] for x in rep.splitlines()])
+
+    def test_progress_and_hosts(self):
+        (self.cwd / "progress.json").write_text(json.dumps({
+            "schema": 1, "title": "Demo", "phase": "build", "updated": TODAY,
+            "milestones": [{"name": "a", "status": "done"}, {"name": "b", "status": "todo"}],
+            "next": ["step one"], "handoff": {"goal": "g", "done_when": "ls x", "budget": 9}, "decisions": []}))
+        other = Path(self.env["FLOW_DATA"]) / "records-workstation.jsonl"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text(json.dumps({"type": "session", "session": "ws1", "repo": "demo", "host": "workstation",
+                                     "end": f"{TODAY}T23:00:00Z", "tools": 3, "ctx_end": 50_000}) + "\n")
+        payload = {"session_id": "cur", "cwd": str(self.cwd), "source": "startup"}
+        _, out = self.run_cli(["session-start"], payload)
+        self.assertIn("last session in demo (" + TODAY + ", workstation): 3 tool calls", out)
+        self.assertIn("[flow] Demo: build, 50% done", out)
+        self.assertNotIn("NEXT_SESSION", out)  # progress.json wins over the legacy handoff
+        own = Path(self.env["FLOW_DATA"]) / f"records-{flow_hook.HOST}.jsonl"
+        self.assertTrue(own.is_file())
+        _, rep = self.run_cli(["report", "--days", "14"])
+        self.assertIn("workstation 1", rep.splitlines()[0])
 
     def test_hook_never_fails(self):
         rc, out = self.run_cli(["prompt"], {"transcript_path": "/nonexistent"})

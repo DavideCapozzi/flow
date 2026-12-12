@@ -1,26 +1,28 @@
 ---
 name: end
-description: Close a work session in any repo - measure it, judge the done-when with the user, write the next-session prompt, note one workflow lesson, propose one commit message. Installed from the flow repo.
+description: Close a work session in any repo - measure it, judge the done-when with the user, update the tracked progress.json (state, next steps, handoff, open decisions), check its privacy, propose one commit message. Installed from the flow repo.
 disable-model-invocation: true
 ---
 # end (flow; cap: this file ≤40 lines, output ≤ 20 lines)
 
-H="$FLOW_HOME/scripts/flow_hook.py" (FLOW_HOME is set by flow's install.sh; default `~/projects/flow`).
+F="$FLOW_HOME/scripts" (set by flow's install.sh).
 
-1. Measure: `python3 "$H" now`. It prints tool calls vs budget, context, interrupts, compactions.
-2. Done-when: find it in the session's start prompt or `_agent/NEXT_SESSION.md`. Run its check
-   (test, `ls`, `grep -c`), then ask ONE AskUserQuestion: "done-when met?" with yes / partial / no,
-   your evidence-based answer first. Record: `python3 "$H" verdict latest <answer> --note "<lesson>"`.
-   `<lesson>`: one generic line, `evidence (unit) → change`, about the workflow (prompt, skill, budget,
-   context), never about data or results; no names, no paths, no unpublished findings. None → omit `--note`.
-3. If this repo has its own end skill (e.g. `session-end`), run it now for the state files and stop
-   after it; otherwise:
-   - `_agent/STATUS.md` (≤ 40 lines): phase, done, open questions (owner, date), next 3 actions.
-   - `_agent/NEXT_SESSION.md` (≤ 60 lines), overwritten, from `$FLOW_HOME/templates/prompt.md`:
-     goal, done-when as a runnable check, budget = calls this step should take (this session's
-     figure from step 1 is the reference), context pointers, what to skip. Verdict partial/no →
-     narrow the goal, do not repeat it.
-   - `_agent/` must be gitignored: `git check-ignore -q _agent/ || echo '_agent/' >> .gitignore`.
-4. Propose, never run: ONE commit message, one line `type(scope): description`, for all uncommitted
-   tracked changes (`git status --short`); only ignored files changed → say no commit is needed.
-5. Last line: "Next: open a new session and type /start".
+1. Measure: `python3 "$F/flow_hook.py" now` (calls vs budget, context, interrupts, compactions).
+2. Done-when: from the start prompt or `progress.json` `handoff`. Run its check, then ONE AskUserQuestion
+   "done-when met?" yes / partial / no, evidence-based answer first. Record:
+   `python3 "$F/flow_hook.py" verdict latest <answer> --note "<lesson>"`. `<lesson>`: one generic line
+   `evidence (unit) → change` about the workflow, never data or results, no names or paths; none → no note.
+3. Update `progress.json` (no file → `bash "$F/init.sh" .` first), within the schema limits:
+   `updated` today, `phase`, milestone statuses, `next` (≤ 5), `handoff` for the next session (goal,
+   `done_when` as a runnable check, `budget` in tool calls with this session's figure as reference,
+   `read`, `skip`; verdict partial/no → narrow the goal), `decisions`: add the open questions that are the
+   user's to take (≥ 2 options, `answer` null); drop the ones applied this session.
+4. Privacy: `gh repo view --json visibility -q .visibility`; then
+   `python3 "$F/progress.py" check progress.json` (add `--public` if PUBLIC). Any hit in a public repo →
+   reword generically; if the state cannot be told without sensitive detail (patients, lab data,
+   unpublished results, people), tell the user the repo should be private. Never change visibility yourself.
+5. A repo end skill (e.g. `session-end`) adds repo checks: run them; do not duplicate state that
+   `progress.json` now holds. Scratch notes go to `_agent/` (gitignored).
+6. Propose, never run: ONE commit message, one line `type(scope): description`, for all uncommitted tracked
+   changes, `progress.json` included. If the next session may run on the other machine: remind to push.
+7. Last line: "Next: open a new session and type /start".
