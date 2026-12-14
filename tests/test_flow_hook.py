@@ -126,6 +126,28 @@ class FlowHookTest(unittest.TestCase):
         _, rep = self.run_cli(["report", "--days", "14"])
         self.assertIn("workstation 1", rep.splitlines()[0])
 
+    def test_remote_lines_parallel_deadline(self):
+        bin_ = Path(self.tmp.name) / "bin"
+        bin_.mkdir()
+        (bin_ / "git").write_text('#!/bin/sh\ncase "$*" in *fetch*) exec sleep 5;; *rev-list*) echo "2 1";; esac\n')
+        (bin_ / "gh").write_text('#!/bin/sh\nexec sleep 5\n')
+        for f in bin_.iterdir():
+            f.chmod(0o755)
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = f"{bin_}:{old_path}"
+        try:
+            t0 = flow_hook.time.monotonic()
+            out = flow_hook.remote_lines(str(self.cwd), deadline=1.0)
+            elapsed = flow_hook.time.monotonic() - t0
+            self.assertLess(elapsed, 2.0)  # fetch and gh run in parallel and are killed at the deadline
+            self.assertTrue(any("1 commit(s) ahead" in x for x in out), out)
+            self.assertTrue(any("2 local commit(s)" in x for x in out), out)
+            (bin_ / "gh").write_text("#!/bin/sh\necho '[{\"number\": 7, \"title\": \"Q1\"}]'\n")
+            out = flow_hook.remote_lines(str(self.cwd), deadline=1.0)
+            self.assertTrue(any("#7 Q1" in x for x in out), out)
+        finally:
+            os.environ["PATH"] = old_path
+
     def test_hook_never_fails(self):
         rc, out = self.run_cli(["prompt"], {"transcript_path": "/nonexistent"})
         self.assertEqual((rc, out), (0, ""))

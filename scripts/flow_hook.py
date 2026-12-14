@@ -15,18 +15,20 @@ CLI:
 Store: $FLOW_DATA/records-<host>.jsonl, one file per machine (default ~/.local/share/flow, outside every
 repo; point FLOW_DATA at a clone of the private flow-data repo to merge machines). Never in a public repo.
 A repo is identified by its git remote (owner/name), so laptop and workstation sessions merge.
-In a repo with progress.json the start hook also runs `git fetch` and lists open `decision` issues
-(FLOW_OFFLINE=1 skips both).
+In a repo with progress.json the start hook also runs `git fetch` and lists open `decision` issues, in
+parallel and killed at FLOW_NET_TIMEOUT seconds (default 2), so the hook stays under 3 s (FLOW_OFFLINE=1 skips both).
 Env: FLOW_CTX_LIMIT (tokens, default 250000), FLOW_DATA, CLAUDE_PROJECTS (~/.claude/projects),
 FLOW_PROJECTS_DIR (~/projects), FLOW_PROMPTS_DIR (~/projects/prompts). Hooks never fail: errors exit 0.
 """
 
 import argparse
 import collections
+import contextlib
 import datetime as dt
 import json
 import os
 import re
+import signal
 import socket
 import statistics
 import subprocess
@@ -45,6 +47,7 @@ BUDGET = re.compile(r"(?:budget|≤|<=)\D{0,12}?(\d+)\s*(?:tool\s*)?call", re.I)
 NEXT_PROMPT = Path("_agent") / "NEXT_SESSION.md"  # legacy handoff, read only when progress.json is missing
 HOST = re.sub(r"[^\w.-]", "-", socket.gethostname()) or "host"
 _REPO_IDS = {}
+NET_TIMEOUT = 2.0  # seconds for fetch + gh together; the whole start hook must stay under 3 s
 YES_MIN = 0.70  # a prompt or repo below this done rate (>= 2 verdicts) is flagged for review
 
 
@@ -225,13 +228,51 @@ def hook_session_start(c, payload):
     return "\n".join(out)
 
 
-def remote_lines(cwd, timeout=5):
+def run_parallel(cmds, cwd, deadline):
+    """Start every command at once; kill the process group of any still running at the deadline.
+    Returns (returncode, stdout) per command, or None when it failed to start or was killed."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+    procs = []
+    for cmd in cmds:
+        try:
+            procs.append(subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL, text=True, env=env, start_new_session=True))
+        except OSError:
+            procs.append(None)
+    end, out = time.monotonic() + deadline, []
+    for p in procs:
+        if p is None:
+            out.append(None)
+            continue
+        try:
+            so, _ = p.communicate(timeout=max(0.0, end - time.monotonic()))
+            out.append((p.returncode, so))
+        except subprocess.TimeoutExpired:
+            if p.poll() is not None:  # finished in time while an earlier command used up the deadline
+                out.append((p.returncode, p.communicate()[0]))
+                continue
+            with contextlib.suppress(OSError):
+                os.killpg(p.pid, signal.SIGKILL)  # the group: also the ssh child of git fetch
+            p.wait()
+            p.stdout.close()
+            out.append(None)
+    return out
+
+
+def remote_lines(cwd, deadline=None):
     """Other machine or dashboard changed something: commits to pull, decisions answered as issues."""
+    if deadline is None:
+        try:
+            deadline = float(os.environ.get("FLOW_NET_TIMEOUT") or NET_TIMEOUT)
+        except ValueError:
+            deadline = NET_TIMEOUT
+    _, issues = run_parallel([["git", "-C", cwd, "fetch", "--quiet"],
+                              ["gh", "issue", "list", "--label", "decision", "--state", "open", "--json",
+                               "number,title", "--limit", "20"]], cwd, deadline)
     out = []
-    try:
-        subprocess.run(["git", "-C", cwd, "fetch", "--quiet"], capture_output=True, timeout=timeout)
+    try:  # local: after a killed fetch the counts are those of the last fetch
         r = subprocess.run(["git", "-C", cwd, "rev-list", "--count", "--left-right", "HEAD...@{u}"],
-                           capture_output=True, text=True, timeout=3)
+                           capture_output=True, text=True, timeout=1)
         ahead, behind = map(int, r.stdout.split()) if r.returncode == 0 else (0, 0)
         if behind:
             out.append(f"[flow] remote is {behind} commit(s) ahead (other machine or dashboard): propose "
@@ -241,14 +282,12 @@ def remote_lines(cwd, timeout=5):
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     try:
-        r = subprocess.run(["gh", "issue", "list", "--label", "decision", "--state", "open", "--json",
-                            "number,title", "--limit", "20"], cwd=cwd, capture_output=True, text=True, timeout=timeout)
-        issues = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
-        if issues:
-            listed = "; ".join(f"#{i['number']} {i['title'][:80]}" for i in issues)
-            out.append(f"[flow] decisions taken in the dashboard: {listed}. Apply each to progress.json and the "
+        listed = json.loads(issues[1]) if issues and issues[0] == 0 and issues[1].strip() else []
+        if listed:
+            text = "; ".join(f"#{i['number']} {i['title'][:80]}" for i in listed)
+            out.append(f"[flow] decisions taken in the dashboard: {text}. Apply each to progress.json and the "
                        "repo files, then propose closing the issue (gh issue close N).")
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (ValueError, TypeError, KeyError):
         pass
     return out
 
@@ -281,7 +320,7 @@ def group_line(name, ss, verdicts, limit):
     if med([s["ctx_end"] for s in ss]) >= limit:
         flags.append("median context over limit")
     if budgeted and over / len(budgeted) >= 0.5:
-        flags.append("over budget in half the sessions")
+        flags.append("over budget in >= half the sessions")
     line = (f"{name}\tn {len(ss)}\tverdicts {len(vs)} (yes {vs.count('yes')}, partial {vs.count('partial')}, "
             f"no {vs.count('no')})\ttools med {med([s['tools'] for s in ss])}\tover budget {over}/{len(budgeted)}"
             f"\tctx end med {k(med([s['ctx_end'] for s in ss]))}\tclosed or judged {closed:.0%}"
