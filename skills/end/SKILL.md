@@ -8,14 +8,19 @@ disable-model-invocation: true
 F="$FLOW_HOME/scripts" (set by flow's install.sh).
 
 1. Measure: `python3 "$F/flow_hook.py" now` (calls vs budget, context, interrupts, compactions).
-2. Done-when: from the start prompt or `progress.json` `handoff`. Run its check, then ONE AskUserQuestion
-   "done-when met?" yes / partial / no, evidence-based answer first. Record:
-   `python3 "$F/flow_hook.py" verdict latest <answer> --note "<lesson>"`. `<lesson>`: one generic line
-   `evidence (unit) → change` about the workflow, never data or results, no names or paths; none → no note.
+2. Done-when: from the start prompt or `progress.json` `handoff`. Run its check.
+   - Clear pass or fail → record it without asking and say so in one line (the user may correct it):
+     `python3 "$F/flow_hook.py" verdict latest yes|no --by check --note "<lesson>"`.
+   - No runnable check, part met, or a judgement call → ONE AskUserQuestion yes / partial / no, evidence
+     first, then the same command with `--by user`.
+   `<lesson>`: one generic line `evidence (unit) → change` about the workflow, never data or results, no
+   names or paths; none → no `--note`.
 3. Update `progress.json` (no file → `bash "$F/init.sh" .` first), within the schema limits:
    `updated` today, `phase`, milestone statuses, `next` (≤ 5), `handoff` for the next session (goal,
-   `done_when` as a runnable check, `budget` in tool calls with this session's figure as reference,
-   `read`, `skip`; verdict partial/no → narrow the goal), `decisions`: add the open questions that are the
+   `done_when` as a runnable check, `budget` from `python3 "$F/flow_hook.py" budget` (lower only if the
+   next goal is clearly smaller, and say why),
+   `read`, `skip`; verdict partial/no → narrow the goal; a handoff `/next-prompt` wrote this session
+   is kept as it is), `decisions`: add the open questions that are the
    user's to take (≥ 2 options, `answer` null); drop the ones applied this session.
 4. Privacy: `gh repo view --json visibility -q .visibility`; then
    `python3 "$F/progress.py" check progress.json` (add `--public` if PUBLIC). Any hit in a public repo →
@@ -25,4 +30,5 @@ F="$FLOW_HOME/scripts" (set by flow's install.sh).
    `progress.json` now holds. Scratch notes go to `_agent/` (gitignored).
 6. Propose, never run: ONE commit message, one line `type(scope): description`, for all uncommitted tracked
    changes, `progress.json` included. If the next session may run on the other machine: remind to push.
-7. Last line: "Next: open a new session and type /start".
+7. Last line: "Next: open a new session and type /start". If the next session changes direction or takes
+   decisions and no prompt was written this session, suggest `/next-prompt <goals>` before closing.

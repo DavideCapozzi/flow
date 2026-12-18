@@ -32,7 +32,7 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(len(s["hooks"]["UserPromptSubmit"]), 2)
             self.assertIn("session-start", json.dumps(s["hooks"]["SessionStart"]))
             self.assertEqual(s["env"]["FLOW_HOME"], str(SCRIPT.parents[1]))
-            for name in ("start", "end", "flow-review"):
+            for name in ("start", "end", "flow-review", "next-prompt"):
                 self.assertTrue((claude / "skills" / name / "SKILL.md").is_file())
             self.assertIn("ingested 0 transcripts", run().stdout + "")
             self.assertEqual(json.loads((claude / "settings.json").read_text()), s)  # idempotent

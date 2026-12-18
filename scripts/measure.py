@@ -25,7 +25,7 @@ from pathlib import Path
 
 CMD = re.compile(r"<command-name>/?([\w:.-]+)</command-name>")
 MD_FILE = re.compile(r"[\w./~-]+\.md\b")
-CLOSE_DEFAULT = r"session-end|post-changes|workflow-retro|handoff|wrap"
+CLOSE_DEFAULT = r"^/?end$|session-end|post-changes|workflow-retro|handoff|wrap"
 INTERRUPT = "[Request interrupted by user"
 
 

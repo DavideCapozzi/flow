@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "title": "flow",
+  "phase": "v3.2 trial: measured loop and shared state, laptop only",
+  "updated": "2026-12-18",
+  "milestones": [
+    {
+      "name": "Measured loop live: hooks, /start, /end, /flow-review",
+      "status": "done",
+      "weight": 3
+    },
+    {
+      "name": "Shared state in progress.json and first repo adoption",
+      "status": "done",
+      "weight": 2
+    },
+    {
+      "name": "v3.2: verdict by check, measured budgets, /next-prompt",
+      "status": "done",
+      "weight": 1
+    },
+    {
+      "name": "Two-week review against the ADR 0002 targets (2026-12-26)",
+      "status": "active",
+      "weight": 1
+    },
+    {
+      "name": "Adopt the remaining active repos",
+      "status": "todo",
+      "weight": 3
+    },
+    {
+      "name": "Progress dashboard (after two adopted repos)",
+      "status": "todo",
+      "weight": 3
+    },
+    {
+      "name": "Second machine: install and merge records",
+      "status": "todo",
+      "weight": 2
+    }
+  ],
+  "next": [
+    "2026-12-26: two-week review with _agent/prompts/flow-review_v1.md",
+    "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)",
+    "Use /next-prompt in real sessions (at least 2 before the review)"
+  ],
+  "handoff": {
+    "goal": "Two-week review: judge the loop against the ADR 0002 targets and the v3.2 thresholds; keep, change or roll back each part",
+    "done_when": "grep -cE '\\| (PASS|FAIL|n/a) \\|' _agent/reviews/2026-12-26.md prints 8 and python3 -m unittest discover -s tests passes",
+    "budget": 40,
+    "read": [
+      "_agent/prompts/flow-review_v1.md",
+      "docs/decisions/0002-measured-loop.md: Check table"
+    ],
+    "skip": "session transcripts and the adopted repos' files: the report and aggregated records are the measure"
+  },
+  "decisions": [
+    {
+      "id": "Q1",
+      "question": "When does the private records repo get its first commit?",
+      "options": [
+        "after the 2026-12-26 review",
+        "when the second machine is set up"
+      ],
+      "due": null,
+      "answer": null
+    },
+    {
+      "id": "Q2",
+      "question": "When does the progress dashboard start?",
+      "options": [
+        "after the second adopted repo",
+        "after the review confirms the loop"
+      ],
+      "due": null,
+      "answer": null
+    }
+  ]
+}

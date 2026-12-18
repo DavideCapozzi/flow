@@ -10,7 +10,6 @@ disable-model-invocation: true
 2. Act on the `[flow]` start lines first, in this order:
    - remote ahead → propose `git pull` (the other machine or the dashboard changed the repo); never
      edit before the user answers;
-   - previous verdict missing → one AskUserQuestion (yes / partial / no), record it with the given command;
    - `decision` issues → these are the user's decisions: apply them to `progress.json` (set `answer`,
      then drop the decision once applied) and to the repo files the step needs.
 3. Read, in order and nothing else: the prompt file the user named, else `progress.json` (`handoff`,
@@ -19,5 +18,6 @@ disable-model-invocation: true
 4. A repo start skill in `.claude/skills/` (e.g. `session-start`) adds repo checks: run it too, but its
    state files yield to `progress.json` once the repo has one.
 5. Report in ≤ 6 lines, in the user's language: goal, done-when (a runnable check), call budget, plan
-   in ≤ 3 steps, decision at stake. Missing done-when or budget → propose them.
+   in ≤ 3 steps, decision at stake. Missing done-when → propose one; missing budget →
+   `python3 "$FLOW_HOME/scripts/flow_hook.py" budget`.
 6. Wait for the user's OK before the first step.

@@ -14,7 +14,7 @@ DATA_DIR=""
 if [ "$MODE" = "--data" ]; then DATA_DIR="$(cd "${2:?--data DIR}" && pwd)"; MODE=install; fi
 DRY=0; [ "$MODE" = "--dry-run" ] && DRY=1
 
-for s in start end flow-review; do
+for s in start end flow-review next-prompt; do
   link="$CLAUDE_DIR/skills/$s"
   if [ "$MODE" = "--uninstall" ]; then
     [ -L "$link" ] && { echo "unlink $link"; rm "$link"; }

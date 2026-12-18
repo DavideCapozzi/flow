@@ -2,13 +2,14 @@
 """flow loop: measure every Claude Code session, ask for the done-when verdict, report per prompt and repo.
 
 Hooks (installed globally by scripts/install.sh; stdin = hook payload, stdout goes into Claude's context):
-  flow_hook.py session-start     ingest unmeasured transcripts; one-line summary of the last session here,
-                                 a request to ask its done-when verdict if missing, the next-session prompt
+  flow_hook.py session-start     ingest unmeasured transcripts; one-line summary of the last session here
+                                 and of progress.json (no verdict question: /end judges the done-when)
   flow_hook.py prompt            silent below FLOW_CTX_LIMIT; above it, one line: finish the step, then /end
 CLI:
   flow_hook.py ingest [--days 60]          measure transcripts not yet in the store
   flow_hook.py now [--cwd DIR]             metrics of the newest session of DIR (used by /end)
-  flow_hook.py verdict SID|latest yes|partial|no [--note TEXT] [--cwd DIR]
+  flow_hook.py verdict SID|latest yes|partial|no [--by check|user] [--note TEXT] [--cwd DIR]
+  flow_hook.py budget [--cwd DIR]          call budget for the next handoff, from this repo's measured sessions
   flow_hook.py note TEXT                   a workflow note or an applied review change
   flow_hook.py report [--days 14]          per repo and per prompt, with REVIEW flags (used by /flow-review)
 
@@ -26,6 +27,7 @@ import collections
 import contextlib
 import datetime as dt
 import json
+import math
 import os
 import re
 import signal
@@ -209,11 +211,6 @@ def hook_session_start(c, payload):
                    f"{last['tools']} tool calls, "
                    f"context at end {k(last['ctx_end'])}, closed: {last.get('close') or 'no'}, "
                    f"done-when: {v or 'not recorded'}.")
-        recent = (last.get("end") or "")[:10] >= (dt.date.today() - dt.timedelta(days=14)).isoformat()
-        if not v and last["tools"] >= 10 and recent:
-            out.append("[flow] Before other work, ask the user in ONE AskUserQuestion whether that session met its "
-                       "done-when (yes / partial / no), then run: "
-                       f"python3 {SELF} verdict {last['session']} <answer>")
     prog, nxt = Path(cwd) / "progress.json", Path(cwd) / NEXT_PROMPT
     if prog.is_file():
         try:
@@ -324,7 +321,9 @@ def group_line(name, ss, verdicts, limit):
     line = (f"{name}\tn {len(ss)}\tverdicts {len(vs)} (yes {vs.count('yes')}, partial {vs.count('partial')}, "
             f"no {vs.count('no')})\ttools med {med([s['tools'] for s in ss])}\tover budget {over}/{len(budgeted)}"
             f"\tctx end med {k(med([s['ctx_end'] for s in ss]))}\tclosed or judged {closed:.0%}"
-            f"\tinterrupts {sum(s.get('interrupts', 0) for s in ss)}")
+            f"\tinterrupts {sum(s.get('interrupts', 0) for s in ss)}"
+            f"\tby check {sum(verdicts[s['session']].get('by') == 'check' for s in ss if s['session'] in verdicts)}"
+            f"\tctx end > limit {sum(s['ctx_end'] >= limit for s in ss) / len(ss):.0%}")
     return ("REVIEW " if flags else "") + line + (f"\t[{'; '.join(flags)}]" if flags else "")
 
 
@@ -337,7 +336,8 @@ def report(c, days):
         return f"no sessions in the last {days} days"
     hosts = collections.Counter(s.get("host") or "?" for s in ss)
     out = [f"# flow report, last {days} days, {len(ss)} sessions "
-           f"({', '.join(f'{h} {n}' for h, n in hosts.most_common())}), context limit {k(c['limit'])}", "## by repo"]
+           f"({', '.join(f'{h} {n}' for h, n in hosts.most_common())}), context limit {k(c['limit'])}, "
+           f"from _agent/prompts {sum('_agent/prompts/' in (s.get('start_ref') or '') for s in ss)}", "## by repo"]
     by_repo, by_prompt = collections.defaultdict(list), collections.defaultdict(list)
     for s in ss:
         by_repo[key_of(s)].append(s)
@@ -352,6 +352,33 @@ def report(c, days):
     out.append(f"## notes ({len(recent)})")
     out += [f"- {n['ts'][:10]} {n.get('repo') or ''}: {n['text']}" for n in recent[-20:]]
     return "\n".join(out)
+
+
+def budget_line(c, cwd, days=14):
+    """Budget for the next session = median tool calls of recent working sessions (>= 10 calls) in
+    this repo, or in all repos with fewer than 3; plus how far budgeted sessions overran (notes: budgets
+    estimated by hand ran 1.4-3x over)."""
+    ingest(c)
+    sessions, _, _ = load(c)
+    cur = latest_transcript(c, cwd)
+    since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    pool = [s for s in sessions.values() if s.get("ctx_end") and s["tools"] >= 10
+            and s["session"] != (cur.stem if cur else None) and (s.get("end") or "")[:10] >= since]
+    repo = repo_id(cwd) or measure.repo_of(cwd, c["projects"])
+    mine = [s for s in pool if key_of(s) == repo]
+    src, ss = (repo, mine) if len(mine) >= 3 else ("all repos", pool)
+    if not ss:
+        return "budget: no measured sessions yet; estimate it and say it is an estimate"
+    tools = sorted(s["tools"] for s in ss)
+    sug = math.ceil(statistics.median(tools) / 5) * 5
+    line = (f"budget suggestion: {sug} tool calls (median of {len(ss)} sessions in {src}, last {days} days, "
+            f"range {tools[0]}-{tools[-1]})")
+    budgeted = [s for s in ss if s.get("budget")]
+    if budgeted:
+        ratio = statistics.median(s["tools"] / s["budget"] for s in budgeted)
+        line += (f"; budgeted sessions used {ratio:.1f}x their budget "
+                 f"({sum(s['tools'] > s['budget'] for s in budgeted)}/{len(budgeted)} over)")
+    return line + ". Use it unless the next goal is clearly smaller (say why)."
 
 
 def now_line(c, cwd):
@@ -376,10 +403,13 @@ def main(argv=None):
     p = sub.add_parser("verdict")
     p.add_argument("session")
     p.add_argument("verdict", choices=VERDICTS)
+    p.add_argument("--by", choices=("check", "user"), default="user", help="who judged: the done-when check or the user")
     p.add_argument("--note", default="")
     p.add_argument("--cwd", default=os.getcwd())
     p = sub.add_parser("note")
     p.add_argument("text")
+    p.add_argument("--cwd", default=os.getcwd())
+    p = sub.add_parser("budget")
     p.add_argument("--cwd", default=os.getcwd())
     p = sub.add_parser("report")
     p.add_argument("--days", type=int, default=14)
@@ -409,7 +439,8 @@ def main(argv=None):
                 return 1
             sid = f.stem
         repo = repo_id(a.cwd) or measure.repo_of(a.cwd, c["projects"])
-        append(c, [{"type": "verdict", "session": sid, "verdict": a.verdict, "ts": ts, "repo": repo, "host": HOST}])
+        append(c, [{"type": "verdict", "session": sid, "verdict": a.verdict, "by": a.by, "ts": ts, "repo": repo,
+                       "host": HOST}])
         if a.note:
             append(c, [{"type": "note", "session": sid, "text": a.note, "ts": ts, "repo": repo}])
         print(f"recorded {a.verdict} for {sid}")
@@ -417,6 +448,8 @@ def main(argv=None):
         append(c, [{"type": "note", "text": a.text, "ts": ts, "host": HOST,
                     "repo": repo_id(a.cwd) or measure.repo_of(a.cwd, c["projects"])}])
         print("noted")
+    elif a.cmd == "budget":
+        print(budget_line(c, a.cwd))
     elif a.cmd == "report":
         print(report(c, a.days))
     return 0

@@ -74,11 +74,11 @@ class FlowHookTest(unittest.TestCase):
         rc, out = self.run_cli(["session-start"], payload)
         self.assertEqual(rc, 0)
         lines = out.splitlines()
-        self.assertEqual(len(lines), 3, out)
+        self.assertEqual(len(lines), 2, out)
+        self.assertNotIn("AskUserQuestion", out)  # the verdict is judged in /end, never asked at start
         self.assertIn("last session in demo", lines[0])
         self.assertIn("12 tool calls, context at end 260k, closed: no, done-when: not recorded", lines[0])
-        self.assertIn("verdict prev <answer>", lines[1])
-        self.assertIn("_agent/NEXT_SESSION.md", lines[2])
+        self.assertIn("_agent/NEXT_SESSION.md", lines[1])
         _, again = self.run_cli(["session-start"], {**payload, "source": "compact"})
         self.assertEqual(again, "")
 
@@ -88,6 +88,15 @@ class FlowHookTest(unittest.TestCase):
         _, out = self.run_cli(["prompt"], payload)
         self.assertEqual(out, "")
         os.environ["FLOW_CTX_LIMIT"] = "250000"
+
+        ended = rows(TODAY, str(self.cwd), [20_000, 30_000], 12)  # closed with /end, verdict not yet written
+        ended.insert(1, {"type": "user", "timestamp": f"{TODAY}T09:00:30Z", "cwd": str(self.cwd),
+                         "message": {"content": "<command-name>/end</command-name>"}})
+        (self.folder / "ended.jsonl").write_text("\n".join(json.dumps(r).replace("T09:", "T10:") for r in ended))
+        _, out = self.run_cli(["session-start"], payload)
+        self.assertIn("closed: end", out)  # flow's own /end counts as a close
+        (self.folder / "ended.jsonl").unlink()
+        flow_hook.store_file(flow_hook.cfg()).unlink()
 
         self.run_cli(["verdict", "prev", "no", "--note", "scope too wide", "--cwd", str(self.cwd)])
         _, out = self.run_cli(["session-start"], payload)
@@ -105,6 +114,8 @@ class FlowHookTest(unittest.TestCase):
         self.assertIn("over budget 1/2", line)
         self.assertIn("done 0% < 70%", line)
         self.assertIn("scope too wide", rep)
+        self.assertIn("\tby check 0\tctx end > limit 50%", line)  # prev ended at 260k, p2 at 100k
+        self.assertIn("from _agent/prompts 0", rep.splitlines()[0])
         self.assertNotIn("old", [x.split("\t")[0] for x in rep.splitlines()])
 
     def test_progress_and_hosts(self):
@@ -147,6 +158,21 @@ class FlowHookTest(unittest.TestCase):
             self.assertTrue(any("#7 Q1" in x for x in out), out)
         finally:
             os.environ["PATH"] = old_path
+
+    def test_budget(self):
+        now = flow_hook.time.time()
+        os.utime(self.folder / "cur.jsonl", (now + 60, now + 60))  # the running session is the newest: excluded
+        _, out = self.run_cli(["budget", "--cwd", str(self.cwd)])
+        self.assertIn("1 sessions in all repos", out)  # fewer than 3 in the repo: falls back to all repos
+        for name, n in (("a", 20), ("b", 30), ("c", 40)):
+            (self.folder / f"{name}.jsonl").write_text("\n".join(map(json.dumps, rows(TODAY, str(self.cwd), [50_000], n))))
+        rc, out = self.run_cli(["budget", "--cwd", str(self.cwd)])
+        self.assertEqual(rc, 0)
+        self.assertIn("budget suggestion: 25 tool calls (median of 4 sessions in demo", out)
+        self.assertIn("used 2.4x their budget (1/1 over)", out)  # prev: 12 calls on a budget of 5
+        self.run_cli(["verdict", "a", "yes", "--by", "check", "--cwd", str(self.cwd)])
+        _, verdicts, _ = flow_hook.load(flow_hook.cfg())
+        self.assertEqual(verdicts["a"]["by"], "check")
 
     def test_hook_never_fails(self):
         rc, out = self.run_cli(["prompt"], {"transcript_path": "/nonexistent"})
