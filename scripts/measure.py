@@ -11,7 +11,9 @@ Write the output to the scratchpad or a gitignored folder: repo names can be pri
 
 Per session: tool calls, user prompts, interrupts, context at the last main-chain reply
 (input + cache-creation + cache-read tokens), peak context, auto-compactions, closing slash command,
-start type (prompt file from --prompts-dir, other .md file, free text), main model.
+start type (prompt file from --prompts-dir, other .md file, free text), main model, files edited by
+Edit/Write tools, fix_ask (one of the first free-text prompts asks for a correction; None when the first
+prompts are only commands or file references: undecidable, never counted as yes).
 """
 
 import argparse
@@ -27,6 +29,10 @@ CMD = re.compile(r"<command-name>/?([\w:.-]+)</command-name>")
 MD_FILE = re.compile(r"[\w./~-]+\.md\b")
 CLOSE_DEFAULT = r"^/?end$|session-end|post-changes|workflow-retro|handoff|wrap"
 INTERRUPT = "[Request interrupted by user"
+EDIT_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+FIX = re.compile(r"\b(fix|bug|broken|wrong|revert|undo|regression|not working|doesn'?t work|still fails?|"
+                 r"correggi|sistema|non funziona|sbagliat\w*|errore|rotto|ripristina|annulla)\b", re.I)
+FIX_PROMPTS = 3  # free-text prompts scanned for a correction request
 
 
 def ctx_tokens(usage):
@@ -61,7 +67,7 @@ def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE
     s = {
         "file": path.name, "repo": None, "cwd": None, "start": None, "end": None, "tools": set(), "prompts": 0,
         "interrupts": 0, "ctx_end": 0, "ctx_peak": 0, "compactions": 0, "close": "", "start_type": "", "start_ref": "",
-        "models": collections.Counter(),
+        "models": collections.Counter(), "edited": set(), "fix_ask": None, "_free": 0,
     }
     for line in path.read_text(errors="replace").splitlines():
         try:
@@ -90,6 +96,10 @@ def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE
             for b in msg.get("content") or []:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
                     s["tools"].add(b.get("id") or f"{len(s['tools'])}")
+                    key = EDIT_TOOLS.get(b.get("name"))
+                    f = (b.get("input") or {}).get(key) if key else None
+                    if isinstance(f, str) and f:
+                        s["edited"].add(f)
         elif kind == "user" and not row.get("isMeta") and not row.get("isCompactSummary"):
             content = msg.get("content")
             if is_tool_result(content):
@@ -103,6 +113,12 @@ def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE
                 if close_re.search(c):
                     s["close"] = c
             s["prompts"] += 1
+            if not cmds and s["_free"] < FIX_PROMPTS and s["fix_ask"] is not True:
+                s["_free"] += 1
+                if FIX.search(text):
+                    s["fix_ask"] = True
+                elif not MD_FILE.search(text):
+                    s["fix_ask"] = False  # free text without a correction request
             if not s["start_type"]:
                 ref = MD_FILE.search(text)
                 s["start_ref"] = ref.group(0) if ref else ""
@@ -115,6 +131,8 @@ def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE
                 else:
                     s["start_type"] = "free"
     s["tools"] = len(s["tools"])
+    s["edited"] = sorted(s["edited"])
+    s.pop("_free")
     s["model"] = s["models"].most_common(1)[0][0] if s["models"] else ""
     return s
 

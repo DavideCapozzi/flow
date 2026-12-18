@@ -1,16 +1,19 @@
 ---
 name: flow-review
-description: Weekly review of the flow loop - read the measured sessions, verdicts and notes, propose at most 3 changes to prompts, skills or rules, apply only after the user's OK. Run in the flow repo.
+description: Review of the flow loop when the start hook says "review ready" - read the measured sessions, outcomes, sizing and notes, propose at most 3 changes to prompts, skills, rules or fixed thresholds, apply only after the user's OK. Run in the flow repo.
 disable-model-invocation: true
 ---
 # flow-review (flow; cap: this file ≤35 lines, output ≤ 30 lines)
 
 H="$FLOW_HOME/scripts/flow_hook.py". No subagents. Do not open transcripts: only the report.
 
-1. `python3 "$H" report --days 14`. Lines starting with `REVIEW` are the candidates; the notes are
-   the users' and sessions' own lessons.
-2. Thresholds (flow ADR 0002): done-when yes-rate ≥ 70%; median context at end < FLOW_CTX_LIMIT;
-   tool calls ≤ budget in ≥ half the sessions; sessions closed or judged ≥ 70%.
+1. `python3 "$H" report --days 14`. Only `## adopted` counts: its `REVIEW` lines are the candidates;
+   `## other` is context (repos not in the loop). Notes are the sessions' own lessons.
+2. Thresholds (ADR 0004, constants in `flow_hook.py`): done by check ≥ 70%; committed ≥ 50% and
+   reworked ≤ 25% (≥ 4 known); median context at end < FLOW_CTX_LIMIT; closed or judged ≥ 70%.
+   Sizing line: ctx within plan ≥ 70% of planned sessions, else retune `SIZES`; delegation: compare
+   committed/reworked of sessions with and without subagents before widening or narrowing the rule.
+   The call budget is an estimate, never a threshold.
 3. For each REVIEW line (most sessions first, at most 3) read only what can change: the head of the
    flagged prompt in `~/projects/prompts/`, the skill it used, or the `flow.md` section. Propose:
    `evidence (number from the report) → change → file → metric expected to move`.

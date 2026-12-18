@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,11 +19,13 @@ TODAY = date.today().isoformat()
 OLD = (date.today() - timedelta(days=40)).isoformat()
 
 
-def rows(day, cwd, ctx, tools, first="go"):
-    out = [{"type": "user", "timestamp": f"{day}T09:00:00Z", "cwd": cwd, "message": {"content": first}}]
+def rows(day, cwd, ctx, tools, first="go", edits=(), hour="09"):
+    out = [{"type": "user", "timestamp": f"{day}T{hour}:00:00Z", "cwd": cwd, "message": {"content": first}}]
     for i, c in enumerate(ctx):
         content = [{"type": "tool_use", "id": f"t{i}_{j}"} for j in range(tools if i == 0 else 0)]
-        out.append({"type": "assistant", "timestamp": f"{day}T09:0{i + 1}:00Z", "cwd": cwd,
+        content += [{"type": "tool_use", "id": f"e{i}_{j}", "name": "Edit", "input": {"file_path": f"{cwd}/{f}"}}
+                    for j, f in enumerate(edits if i == 0 else ())]
+        out.append({"type": "assistant", "timestamp": f"{day}T{hour}:0{i + 1}:00Z", "cwd": cwd,
                     "message": {"model": "claude-opus-5-5", "content": content,
                                 "usage": {"input_tokens": c, "cache_read_input_tokens": 0}}})
     return out
@@ -86,8 +89,12 @@ class FlowHookTest(unittest.TestCase):
         self.assertIn("context 270k >= 250k", out)
         os.environ["FLOW_CTX_LIMIT"] = "300000"
         _, out = self.run_cli(["prompt"], payload)
+        self.assertIn("context 270k >= 150k: close the current step", out)  # soft level
+        os.environ["FLOW_CTX_SOFT"] = "280000"
+        _, out = self.run_cli(["prompt"], payload)
         self.assertEqual(out, "")
         os.environ["FLOW_CTX_LIMIT"] = "250000"
+        os.environ.pop("FLOW_CTX_SOFT")
 
         ended = rows(TODAY, str(self.cwd), [20_000, 30_000], 12)  # closed with /end, verdict not yet written
         ended.insert(1, {"type": "user", "timestamp": f"{TODAY}T09:00:30Z", "cwd": str(self.cwd),
@@ -97,32 +104,39 @@ class FlowHookTest(unittest.TestCase):
         self.assertIn("closed: end", out)  # flow's own /end counts as a close
         (self.folder / "ended.jsonl").unlink()
         flow_hook.store_file(flow_hook.cfg()).unlink()
+        self.write_progress()  # from here on the repo is adopted: its sessions get REVIEW flags
 
         self.run_cli(["verdict", "prev", "no", "--note", "scope too wide", "--cwd", str(self.cwd)])
         _, out = self.run_cli(["session-start"], payload)
         self.assertIn("done-when: no", out)
         self.assertNotIn("AskUserQuestion", out)
 
-        self.run_cli(["verdict", "prev", "partial", "--cwd", str(self.cwd)])  # last verdict wins
+        self.run_cli(["verdict", "prev", "yes", "--cwd", str(self.cwd)])  # last verdict wins
         (self.folder / "p2.jsonl").write_text("\n".join(map(json.dumps, rows(
             TODAY, str(self.cwd), [100_000], 3, first="run prompts/demo_v2.md"))))
         self.run_cli(["verdict", "p2", "no", "--cwd", str(self.cwd)])
         _, rep = self.run_cli(["report", "--days", "14"])
         line = next(x for x in rep.splitlines() if "\tn 2\t" in x and x.split("\t")[0].endswith("demo"))
         self.assertTrue(line.startswith("REVIEW demo"), rep)
-        self.assertIn("verdicts 2 (yes 0, partial 1, no 1)", line)
-        self.assertIn("over budget 1/2", line)
-        self.assertIn("done 0% < 70%", line)
+        self.assertIn("verdicts 2 (yes 1, no 1)", line)
+        self.assertNotIn("budget", line)  # the budget is an estimate, never a threshold
+        self.assertIn("done 50% < 70%", line)
+        self.assertIn("\tcommitted 0/0\treworked 0/0", line)
+        self.assertEqual([x for x in rep.splitlines() if x.startswith("## ") and x[3:8] in ("adopt", "other")],
+                         ["## adopted (3 sessions; REVIEW flags)", "## other (0 sessions; no flags: not in the loop)"])
         self.assertIn("scope too wide", rep)
-        self.assertIn("\tby check 0\tctx end > limit 50%", line)  # prev ended at 260k, p2 at 100k
+        self.assertIn("\tby check 2\tctx end > limit 50%", line)  # prev ended at 260k, p2 at 100k
         self.assertIn("from _agent/prompts 0", rep.splitlines()[0])
         self.assertNotIn("old", [x.split("\t")[0] for x in rep.splitlines()])
 
-    def test_progress_and_hosts(self):
+    def write_progress(self):
         (self.cwd / "progress.json").write_text(json.dumps({
             "schema": 1, "title": "Demo", "phase": "build", "updated": TODAY,
             "milestones": [{"name": "a", "status": "done"}, {"name": "b", "status": "todo"}],
             "next": ["step one"], "handoff": {"goal": "g", "done_when": "ls x", "budget": 9}, "decisions": []}))
+
+    def test_progress_and_hosts(self):
+        self.write_progress()
         other = Path(self.env["FLOW_DATA"]) / "records-workstation.jsonl"
         other.parent.mkdir(parents=True, exist_ok=True)
         other.write_text(json.dumps({"type": "session", "session": "ws1", "repo": "demo", "host": "workstation",
@@ -171,8 +185,98 @@ class FlowHookTest(unittest.TestCase):
         self.assertIn("budget suggestion: 25 tool calls (median of 4 sessions in demo", out)
         self.assertIn("used 2.4x their budget (1/1 over)", out)  # prev: 12 calls on a budget of 5
         self.run_cli(["verdict", "a", "yes", "--by", "check", "--cwd", str(self.cwd)])
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):  # the check says yes or no
+            self.run_cli(["verdict", "a", "partial", "--cwd", str(self.cwd)])
         _, verdicts, _ = flow_hook.load(flow_hook.cfg())
         self.assertEqual(verdicts["a"]["by"], "check")
+
+    def git(self, *args, when=None):
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@t")
+        if when:
+            env.update(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+        subprocess.run(["git", "-C", str(self.cwd), *args], check=True, capture_output=True, env=env)
+
+    def test_outcome_rules(self):
+        s = {"files": ["a.py", "b.py"], "start": "2026-01-01T09:00:00Z", "end": "2026-01-01T10:00:00Z"}
+        end = flow_hook.ts_of(s["end"])
+        hour = 3600
+        o = flow_hook.outcome_of(s, None, [(end + 5 * hour, {"b.py"})], end + 6 * hour)
+        self.assertEqual(o, {"committed": True, "reworked": "pending"})
+        o = flow_hook.outcome_of(s, {"files": ["c.py"]}, [(end + 50 * hour, {"a.py"})], end + 60 * hour)
+        self.assertEqual(o, {"committed": False, "reworked": False})  # commit after 48 h; no shared file
+        o = flow_hook.outcome_of(s, {"files": ["a.py"], "fix_ask": True}, [], end + hour)
+        self.assertEqual(o, {"committed": "pending", "reworked": True})  # window still open
+        o = flow_hook.outcome_of(s, {"files": ["a.py"], "fix_ask": None}, None, end + 99 * hour)
+        self.assertEqual(o, {"committed": "pending", "reworked": None})  # git failed; undecidable is null
+        self.assertEqual(flow_hook.outcome_of({**s, "files": []}, None, [], end),
+                         {"committed": None, "reworked": None})
+
+    def test_fix_ask(self):
+        cases = {("<command-name>/start</command-name>", "ok, now fix the broken test"): True,
+                 ("esegui ~/projects/prompts/demo_v2.md",): None, ("add a plot of x",): False,
+                 ("<command-name>/start</command-name>", "correggi il grafico"): True}
+        for prompts, want in cases.items():
+            f = Path(self.tmp.name) / "fx.jsonl"
+            f.write_text("\n".join(json.dumps({"type": "user", "timestamp": f"{TODAY}T09:00:0{i}Z", "cwd": str(self.cwd),
+                                               "message": {"content": x}}) for i, x in enumerate(prompts)))
+            self.assertIs(flow_hook.measure.parse_session(f, self.projects)["fix_ask"], want, prompts)
+
+    def test_committed_and_reworked_at_start(self):
+        self.git("init", "-q")
+        (self.cwd / "a.py").write_text("x\n")
+        self.git("add", "a.py")
+        self.git("commit", "-qm", "a", when=f"{TODAY}T11:00:00Z")  # after "work" (09:00), within 48 h
+        for f in ("prev", "cur"):
+            (self.folder / f"{f}.jsonl").unlink()
+        cwd = str(self.cwd)
+        (self.folder / "work.jsonl").write_text("\n".join(map(json.dumps, rows(TODAY, cwd, [9000], 2, edits=["a.py"]))))
+        (self.folder / "redo.jsonl").write_text("\n".join(map(json.dumps, rows(
+            TODAY, cwd, [9000], 1, first="the plot is wrong, fix it", edits=["a.py"], hour="12"))))
+        _, out = self.run_cli(["session-start"], {"session_id": "cur", "cwd": cwd, "source": "startup"})
+        extra = {}
+        flow_hook.load(flow_hook.cfg(), extra)
+        self.assertEqual(extra["outcome"]["work"], {"committed": True, "reworked": True})
+        self.assertNotIn("committed", extra["outcome"].get("redo", {}))  # no commit yet, window open: pending
+        _, rep = self.run_cli(["report", "--days", "14"])
+        self.assertIn("\tcommitted 1/1\treworked 1/1", rep)
+
+    def test_plan_and_subagents(self):
+        sub = self.folder / "prev" / "subagents"
+        sub.mkdir(parents=True)
+        (sub / "agent-x.jsonl").write_text(json.dumps({"type": "assistant", "isSidechain": True, "message": {
+            "model": "claude-haiku-5-5", "usage": {"input_tokens": 1000, "output_tokens": 500}}}))
+        self.write_progress()
+        os.utime(self.folder / "cur.jsonl", (2e9, 2e9))  # newest transcript = latest
+        rc, out = self.run_cli(["plan", "latest", "--units", "S,M:sub", "--cwd", str(self.cwd)])
+        self.assertEqual(rc, 0, out)
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc, _ = self.run_cli(["plan", "latest", "--units", "L", "--cwd", str(self.cwd)])
+        self.assertEqual(rc, 2)  # L is refused: split it
+        self.run_cli(["plan", "latest", "--done", "1", "--cwd", str(self.cwd)])
+        _, rep = self.run_cli(["report", "--days", "14"])
+        line = next(x for x in rep.splitlines() if x.startswith("planned sessions"))
+        self.assertIn("units done 1/2\tdelegated units 1\tctx end within plan 0/1", line)  # 270k > S cap 50k
+        self.assertIn("subagents 1 in 1 sessions\tsubagent tokens med per session 2k\tmodels haiku-5-5:1", line)
+        self.assertIn("\tcommitted with/without subagents 0/0 vs 0/0", line)
+
+    def test_review_ready(self):
+        new = {f"s{i}": {"adopted": True, "end": f"{TODAY}T10:00:00Z"} for i in range(15)}
+        now = flow_hook.dt.datetime.now()
+        old_note = [{"text": "review: x", "ts": (now - timedelta(days=8)).isoformat()}]
+        self.assertIn("review ready: 15 new adopted sessions", flow_hook.review_line(new, old_note))
+        recent = [{"text": "review: y", "ts": (now - timedelta(days=2)).isoformat()}]
+        self.assertEqual(flow_hook.review_line(new, recent), "")  # fewer than 7 days
+        self.assertEqual(flow_hook.review_line(dict(list(new.items())[:14]), old_note), "")  # fewer than 15
+        flow_hook.FLOW_ROOT, saved = self.cwd, flow_hook.FLOW_ROOT
+        try:
+            for i in range(15):
+                (self.folder / f"n{i}.jsonl").write_text("\n".join(map(json.dumps, rows(TODAY, str(self.cwd), [9000], 1))))
+            self.write_progress()
+            _, out = self.run_cli(["session-start"], {"session_id": "cur", "cwd": str(self.cwd), "source": "startup"})
+            self.assertIn("review ready: 16 new adopted sessions, no review note yet", out)
+        finally:
+            flow_hook.FLOW_ROOT = saved
 
     def test_hook_never_fails(self):
         rc, out = self.run_cli(["prompt"], {"transcript_path": "/nonexistent"})

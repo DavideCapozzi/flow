@@ -1,6 +1,6 @@
 ---
 name: start
-description: Start a work session in any repo - pre-flight, sync check, read the handoff in progress.json, state goal, done-when and call budget, wait for the user's OK. Installed from the flow repo.
+description: Start a work session in any repo - pre-flight, sync check, read the handoff in progress.json, state goal, done-when, units with context size and executor, wait for the user's OK. Installed from the flow repo.
 disable-model-invocation: true
 ---
 # start (flow; cap: this file ≤35 lines)
@@ -17,7 +17,13 @@ disable-model-invocation: true
    `$FLOW_HOME/scripts/init.sh .`. Then `$FLOW_HOME/flow.md` (the rules, ~1.5k tokens).
 4. A repo start skill in `.claude/skills/` (e.g. `session-start`) adds repo checks: run it too, but its
    state files yield to `progress.json` once the repo has one.
-5. Report in ≤ 6 lines, in the user's language: goal, done-when (a runnable check), call budget, plan
-   in ≤ 3 steps, decision at stake. Missing done-when → propose one; missing budget →
-   `python3 "$FLOW_HOME/scripts/flow_hook.py" budget`.
-6. Wait for the user's OK before the first step.
+5. Units: split the goal into ordered units, each with a context size by fixed caps: S < 50k, M < 120k;
+   larger is L → split it (the plan command refuses L). Executor by fixed rule, never by taste:
+   wide reads or searches whose parts are independent → `sub` (Haiku, Sonnet when it must judge; brief
+   with purpose, facts, ≤ 15 calls, return format); decisions, synthesis, writing, coupled code → main.
+   Main units summing over 150k → the session takes only the first units; the rest go to the handoff.
+6. Report in ≤ 6 lines, in the user's language: goal, done-when (a runnable check), units
+   (e.g. `S read, M:sub survey, M code`), call estimate (handoff budget, or
+   `python3 "$FLOW_HOME/scripts/flow_hook.py" budget`), decision at stake. Missing done-when → propose one.
+7. After the user's OK, record the units, then start the first:
+   `python3 "$FLOW_HOME/scripts/flow_hook.py" plan latest --units S,M:sub,M`.

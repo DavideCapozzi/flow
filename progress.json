@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "title": "flow",
-  "phase": "v3.2 trial: measured loop and shared state, laptop only",
+  "phase": "v3.3 trial: outcome from git, sizing and delegation measured, laptop only",
   "updated": "2026-12-18",
   "milestones": [
     {
@@ -20,7 +20,12 @@
       "weight": 1
     },
     {
-      "name": "Two-week review against the ADR 0002 targets (2026-12-26)",
+      "name": "v3.3: objective outcome signals, task sizing and measured delegation",
+      "status": "done",
+      "weight": 2
+    },
+    {
+      "name": "Review against the ADR 0004 thresholds, when the start hook says review ready",
       "status": "active",
       "weight": 1
     },
@@ -41,19 +46,19 @@
     }
   ],
   "next": [
-    "2026-12-26: two-week review with _agent/prompts/flow-review_v1.md",
-    "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)",
-    "Use /next-prompt in real sessions (at least 2 before the review)"
+    "Measure v3.3 in normal work in the adopted repos (/start records units, /end the units done) until review ready",
+    "When the start hook prints review ready: /flow-review on the adopted section, sizing and delegation lines",
+    "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)"
   ],
   "handoff": {
-    "goal": "Two-week review: judge the loop against the ADR 0002 targets and the v3.2 thresholds; keep, change or roll back each part",
-    "done_when": "grep -cE '\\| (PASS|FAIL|n/a) \\|' _agent/reviews/2026-12-26.md prints 8 and python3 -m unittest discover -s tests passes",
-    "budget": 40,
+    "goal": "Review the loop when the start hook prints review ready: committed, reworked, sizing and delegation on adopted sessions; at most 3 changes",
+    "done_when": "python3 -m unittest discover -s tests passes and python3 scripts/flow_hook.py report --days 14 | grep -c 'review:' grows by one note per applied change",
+    "budget": 30,
     "read": [
-      "_agent/prompts/flow-review_v1.md",
-      "docs/decisions/0002-measured-loop.md: Check table"
+      "skills/flow-review/SKILL.md",
+      "docs/decisions/0004-outcome-sizing-delegation.md: thresholds table"
     ],
-    "skip": "session transcripts and the adopted repos' files: the report and aggregated records are the measure"
+    "skip": "session transcripts; the adopted repos' files: the report is the measure"
   },
   "decisions": [
     {

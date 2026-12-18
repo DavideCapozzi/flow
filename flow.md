@@ -1,34 +1,43 @@
-# flow — rules for Claude Code sessions (v3.2, 2026-12-18)
+# flow — rules for Claude Code sessions (v3.3, 2026-12-18)
 
 Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The user's global
 `~/.claude/CLAUDE.md` and the repo's `CLAUDE.md` win where they are stricter. Work-type modules:
-`modules/<type>.md`, read only when the repo says so. Design: ADR 0002 (measured loop), ADR 0003 (shared state).
+`modules/<type>.md`, read only when the repo says so. Design: ADR 0002 (measured loop), ADR 0003 (shared state), ADR 0004 (outcome, sizing, delegation).
 
 ## 1. The session loop
 - **Measured for free.** A global SessionStart hook measures every earlier session (tool calls, context
-  at end, compactions, interrupts, calls vs budget) into `$FLOW_DATA/records-<host>.jsonl`, keyed by the
-  repo's git remote. `FLOW_DATA` is a clone of the private `flow-data` repo, so laptop and workstation merge.
+  at end, compactions, interrupts, files edited, subagents and their tokens) into
+  `$FLOW_DATA/records-<host>.jsonl`, keyed by the repo's git remote. `FLOW_DATA` is a clone of the private
+  `flow-data` repo, so laptop and workstation merge.
+- **Outcome from git, not from questions.** At the next start in the same repo the hook settles each
+  session's `committed` (a commit touches its edited files within 48 h) and `reworked` (the next session
+  edits the same files and asks for a correction). Undecidable → null, never yes. Only repos with
+  `progress.json` (adopted) are judged; the others are reported as context.
 - **One shared state per repo: `progress.json`** (tracked; schema `scripts/progress.py`, template
   `templates/progress.json`): phase, milestones, next steps, the next session's handoff, open decisions.
   It replaces `STATUS.md` and `NEXT_SESSION.md`; `_agent/` stays local for scratch. New repo: `scripts/init.sh <dir>`.
 - **Sync.** In a repo with `progress.json` the start hook fetches: remote ahead → pull before editing;
   `decision` issues (answers from the dashboard) → apply them first. Push before switching machine.
 - **Start** (`/start`): pre-flight, read only the prompt or the `progress.json` handoff, state goal,
-  done-when, budget, plan in ≤ 6 lines; wait for the OK.
-- **Every prompt** names a runnable done-when and a call budget (`templates/prompt.md`); the budget comes
-  from `flow_hook.py budget` (median of measured sessions), not a guess. The user adds a step mid-session →
-  restate the new budget in one line before starting it.
-- **Context.** Above `FLOW_CTX_LIMIT` (250k) the hook says so on each prompt: finish the current step,
-  then `/end` and a new session. Never start a new step above the limit.
-- **End** (`/end`): measure, judge done-when by its check (ask the user only when the check cannot decide),
-  one generic lesson as a note, update `progress.json` and run its check (`--public` in a public repo),
-  propose one commit message.
+  done-when, units, call estimate in ≤ 6 lines; wait for the OK; record the units (`flow_hook.py plan`).
+- **Units, sized by context.** S < 50k, M < 120k; L is split before starting (the plan command refuses it).
+  Executor by fixed rule: wide, independent reads or searches → a subagent (Haiku; Sonnet when it must
+  judge); decisions, synthesis, writing and coupled code → the main session. Main units over 150k in
+  total → take the first ones, hand off the rest. Caps and rule change only through `/flow-review`.
+- **Every prompt** names a runnable done-when (`templates/prompt.md`). The call budget from
+  `flow_hook.py budget` is an estimate for planning, not a threshold.
+- **Context.** At `FLOW_CTX_SOFT` (150k) the hook says: close the current step, start no new unit,
+  prepare `/end`. At `FLOW_CTX_LIMIT` (250k): finish the step, `/end`, new session.
+- **End** (`/end`): measure; the done-when is the stop rule: with a runnable check record its result
+  (never ask), without one record nothing; record the units done; one generic lesson as a note; update
+  `progress.json` and run its check (`--public` in a public repo); propose one commit message.
 - **Next prompt** (`/next-prompt <goals and cautions>`): for a session that changes direction or takes
   decisions. The user gives only intent; the skill compares the start prompt with what happened, asks only
   for missing criteria, writes `_agent/prompts/<topic>_v<N>.md` and points the handoff at it. The report
   groups sessions by prompt name, so v<N+1> is measured against v<N>.
-- **Review** (`/flow-review`, weekly, in this repo): the report flags prompts and repos under threshold;
-  at most 3 changes, applied after the user's OK, each logged as a note.
+- **Review** (`/flow-review`, in this repo, when the start hook prints "review ready": ≥ 7 days and
+  ≥ 15 new adopted sessions since the last `review:` note): the report flags adopted repos and prompts
+  under threshold; at most 3 changes, applied after the user's OK, each logged as a `review:` note.
 
 ## 2. Pareto first
 - **Value test** before any read, search, check, question or subagent: name the decision it could change. None → skip it.
@@ -36,7 +45,7 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - Before a long run, name the decision each part feeds; drop the parts that feed none.
 
 ## 3. Budget and models
-- At most **3 subagents** per session, each on the smallest model that does the job (Haiku → Sonnet); reasoning, ranking, decisions and writing stay in the main session.
+- Subagents only for units the executor rule gives them (§1), at most **3** per session, each on the smallest model that does the job; their count, tokens and model are measured and the review compares outcomes with and without them.
 - Brief every subagent: purpose, the facts it needs, tool-call cap (~15, hard stop 20), return format with a word cap. A design critic gets the fixed facts and no tools.
 - Never read a big file whole: `head`, `grep`, sections. Batch independent reads into one call.
 - No agent, skill or state file before a session needs it; created and unused twice → delete.
@@ -65,6 +74,9 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - IDs (papers, datasets, commits, issues) only from a file or an API response, never from memory; print the title next to the ID.
 
 ## Changelog
+- v3.3 (2026-12-18): outcome from git (`committed`, `reworked`) replaces the verdict question; report split
+  adopted/other, flags only on adopted; budget only an estimate; units sized by context with a fixed
+  executor rule, recorded by `plan`; subagents measured; context warning at 150k; review triggered by data.
 - v3.2 (2026-12-18): commit message only in `/end` or on request; no verdict question at start, `/end` judges by the
   done-when check and asks only when it cannot decide; budgets from measured sessions; restate budget when scope grows;
   `/next-prompt` writes the next session's prompt from evidence and the user's intent.

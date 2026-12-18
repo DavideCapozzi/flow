@@ -1,24 +1,32 @@
 #!/usr/bin/env python3
-"""flow loop: measure every Claude Code session, ask for the done-when verdict, report per prompt and repo.
+"""flow loop: measure every Claude Code session, derive its outcome from git, report per prompt and repo.
 
 Hooks (installed globally by scripts/install.sh; stdin = hook payload, stdout goes into Claude's context):
-  flow_hook.py session-start     ingest unmeasured transcripts; one-line summary of the last session here
-                                 and of progress.json (no verdict question: /end judges the done-when)
-  flow_hook.py prompt            silent below FLOW_CTX_LIMIT; above it, one line: finish the step, then /end
+  flow_hook.py session-start     ingest unmeasured transcripts; settle the outcome (committed, reworked) of
+                                 this repo's earlier sessions; one-line summary of the last session here and
+                                 of progress.json; in the flow repo, "review ready" when the data suffice
+  flow_hook.py prompt            silent below FLOW_CTX_SOFT; above it: close the step and prepare /end;
+                                 above FLOW_CTX_LIMIT: finish the step, then /end
 CLI:
   flow_hook.py ingest [--days 60]          measure transcripts not yet in the store
   flow_hook.py now [--cwd DIR]             metrics of the newest session of DIR (used by /end)
-  flow_hook.py verdict SID|latest yes|partial|no [--by check|user] [--note TEXT] [--cwd DIR]
-  flow_hook.py budget [--cwd DIR]          call budget for the next handoff, from this repo's measured sessions
-  flow_hook.py note TEXT                   a workflow note or an applied review change
-  flow_hook.py report [--days 14]          per repo and per prompt, with REVIEW flags (used by /flow-review)
+  flow_hook.py verdict SID|latest yes|no [--note TEXT] [--cwd DIR]   done-when judged by its check
+  flow_hook.py plan SID|latest --units S,M:sub,...|--done N [--cwd DIR]  units planned by /start, done at /end
+  flow_hook.py budget [--cwd DIR]          call estimate for the next handoff (an estimate, never a threshold)
+  flow_hook.py note TEXT                   a workflow note or an applied review change ("review: ...")
+  flow_hook.py report [--days 14]          adopted repos (with REVIEW flags) and other repos (used by /flow-review)
+
+Outcome, without asking anyone: committed = a commit on any ref touches a file the session edited, between
+its start and COMMIT_WINDOW_H after its end; reworked = the next session in the repo edits one of those files
+and one of its first free-text prompts asks for a correction. Undecidable (no edited files, first prompts only
+commands or file references) = null, never yes. A session is adopted when its repo had progress.json at ingest.
 
 Store: $FLOW_DATA/records-<host>.jsonl, one file per machine (default ~/.local/share/flow, outside every
 repo; point FLOW_DATA at a clone of the private flow-data repo to merge machines). Never in a public repo.
 A repo is identified by its git remote (owner/name), so laptop and workstation sessions merge.
 In a repo with progress.json the start hook also runs `git fetch` and lists open `decision` issues, in
 parallel and killed at FLOW_NET_TIMEOUT seconds (default 2), so the hook stays under 3 s (FLOW_OFFLINE=1 skips both).
-Env: FLOW_CTX_LIMIT (tokens, default 250000), FLOW_DATA, CLAUDE_PROJECTS (~/.claude/projects),
+Env: FLOW_CTX_LIMIT (tokens, default 250000), FLOW_CTX_SOFT (default 150000), FLOW_DATA, CLAUDE_PROJECTS (~/.claude/projects),
 FLOW_PROJECTS_DIR (~/projects), FLOW_PROMPTS_DIR (~/projects/prompts). Hooks never fail: errors exit 0.
 """
 
@@ -44,13 +52,21 @@ import progress  # noqa: E402
 
 HOME = Path.home()
 SELF = Path(__file__).resolve()
-VERDICTS = ("yes", "partial", "no")
+VERDICTS = ("yes", "no")  # by the done-when check; older records may hold "partial"
 BUDGET = re.compile(r"(?:budget|≤|<=)\D{0,12}?(\d+)\s*(?:tool\s*)?call", re.I)
 NEXT_PROMPT = Path("_agent") / "NEXT_SESSION.md"  # legacy handoff, read only when progress.json is missing
 HOST = re.sub(r"[^\w.-]", "-", socket.gethostname()) or "host"
 _REPO_IDS = {}
 NET_TIMEOUT = 2.0  # seconds for fetch + gh together; the whole start hook must stay under 3 s
 YES_MIN = 0.70  # a prompt or repo below this done rate (>= 2 verdicts) is flagged for review
+# Fixed values, tuned only by /flow-review (ADR 0004), never by the agent in a session.
+COMMIT_WINDOW_H = 48  # a commit this long after the session's end still counts as its outcome
+COMMITTED_MIN = 0.50  # adopted repo or prompt flagged below this commit rate ...
+REWORKED_MAX = 0.25  # ... or above this rework rate,
+OUTCOME_MIN_N = 4  # with at least this many sessions where the value is known
+SIZES = {"S": 50_000, "M": 120_000}  # unit context caps; L (more than M) is split before the session starts
+REVIEW_DAYS, REVIEW_SESSIONS = 7, 15  # "review ready": days since the last review note, new adopted sessions
+FLOW_ROOT = SELF.parent.parent
 
 
 def env_path(name, default):
@@ -64,6 +80,7 @@ def cfg():
         "projects": env_path("FLOW_PROJECTS_DIR", HOME / "projects"),
         "prompts": env_path("FLOW_PROMPTS_DIR", HOME / "projects/prompts"),
         "limit": int(os.environ.get("FLOW_CTX_LIMIT") or 250_000),
+        "soft": int(os.environ.get("FLOW_CTX_SOFT") or 150_000),
     }
 
 
@@ -79,8 +96,13 @@ def store_file(c):
     return own
 
 
-def load(c):
+def load(c, extra=None):
+    """sessions, verdicts, notes; with a dict `extra`, also extra["outcome"] and extra["plan"] per session
+    (later records update earlier ones field by field)."""
     sessions, verdicts, notes = {}, {}, []
+    if extra is not None:
+        extra.setdefault("outcome", {})
+        extra.setdefault("plan", {})
     store_file(c)
     for f in sorted(c["data"].glob("records*.jsonl")):
         for line in f.read_text(errors="replace").splitlines():
@@ -95,6 +117,8 @@ def load(c):
                 verdicts[r["session"]] = r
             elif t == "note":
                 notes.append(r)
+            elif extra is not None and t in ("outcome", "plan"):
+                extra[t].setdefault(r["session"], {}).update({f: v for f, v in r.items() if f not in ("type", "session")})
     return sessions, verdicts, notes
 
 
@@ -143,11 +167,40 @@ def key_of(s):
     return s.get("repo_id") or s.get("repo") or "?"
 
 
+def subagents_of(path):
+    """Subagents of a session (<session>/subagents/agent-*.jsonl): count, tokens processed (input + cache +
+    output over every reply) and {model: subagents} by each subagent's most used model."""
+    n, tokens, models = 0, 0, collections.Counter()
+    for f in sorted((path.parent / path.stem / "subagents").glob("agent-*.jsonl")):
+        n += 1
+        used = collections.Counter()
+        for line in f.read_text(errors="replace").splitlines():
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            msg = r.get("message") if isinstance(r, dict) and r.get("type") == "assistant" else None
+            if isinstance(msg, dict) and msg.get("usage"):
+                tokens += measure.ctx_tokens(msg["usage"]) + int(msg["usage"].get("output_tokens") or 0)
+                if msg.get("model") and not msg["model"].startswith("<"):
+                    used[msg["model"]] += 1
+        if used:
+            models[used.most_common(1)[0][0].replace("claude-", "")] += 1
+    return {"sub_n": n, "sub_tokens": tokens, "sub_models": dict(models)}
+
+
 def record_of(path, c, cwd=None):
     s = measure.parse_session(path, c["projects"])
     s.pop("models", None)
-    s.update(type="session", session=path.stem, size=path.stat().st_size, host=HOST, repo_id=repo_id(s.pop("cwd")),
-             budget=budget_of(s["start_ref"], cwd or (c["projects"] / (s["repo"] or "")), c["prompts"]))
+    where = s.pop("cwd")
+    root = Path(where) if where else None
+    files = []
+    for f in s.pop("edited", []):
+        with contextlib.suppress(ValueError, TypeError):
+            files.append(str(Path(f).relative_to(root)))  # repo-relative: merges across machines
+    s.update(type="session", session=path.stem, size=path.stat().st_size, host=HOST, repo_id=repo_id(where),
+             budget=budget_of(s["start_ref"], cwd or (c["projects"] / (s["repo"] or "")), c["prompts"]),
+             adopted=bool(root and (root / "progress.json").is_file()), files=sorted(files), **subagents_of(path))
     return s
 
 
@@ -158,8 +211,8 @@ def ingest(c, days=60, skip=None):
     for f in sorted(c["root"].glob("*/*.jsonl")):
         st = f.stat()
         old = sessions.get(f.stem, {})
-        if f.stem == skip or st.st_mtime < cutoff or (old.get("size") == st.st_size and "host" in old):
-            continue  # records written before hosts/repo ids existed lack "host": measured again once
+        if f.stem == skip or st.st_mtime < cutoff or (old.get("size") == st.st_size and "adopted" in old):
+            continue  # records written before v3.3 lack "adopted" (and files, subagents): measured again once
         new.append(record_of(f, c))
     append(c, new)
     return len(new)
@@ -193,13 +246,95 @@ def latest_transcript(c, cwd):
     return files[-1] if files else None
 
 
+# ---------- outcome ----------
+def ts_of(iso):
+    return dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def git_commits(cwd, since):
+    """[(unix time, {repo-relative files})] of commits on any ref since `since`, or None when git fails."""
+    try:
+        r = subprocess.run(["git", "-C", str(cwd), "log", "--all", f"--since={since}", "--name-only", "--format=@%ct"],
+                           capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode:
+        return None
+    out = []
+    for line in r.stdout.splitlines():
+        if line.startswith("@") and line[1:].isdigit():
+            out.append((int(line[1:]), set()))
+        elif line.strip() and out:
+            out[-1][1].add(line.strip())
+    return out
+
+
+def outcome_of(s, nxt, commits, now):
+    """{"committed", "reworked"}: True, False, None (undecidable, never counted as yes) or "pending" (may still
+    change: commit window open, git unavailable, no later session yet)."""
+    files = set(s.get("files") or [])
+    if not files:
+        return {"committed": None, "reworked": None}
+    start, end, window = ts_of(s["start"]), ts_of(s["end"]), COMMIT_WINDOW_H * 3600
+    if commits is None:
+        committed = "pending"
+    elif any(start <= t <= end + window and fs & files for t, fs in commits):
+        committed = True
+    else:
+        committed = "pending" if now < end + window else False
+    if nxt is None:
+        reworked = "pending"
+    elif not files & set(nxt.get("files") or []):
+        reworked = False
+    else:
+        reworked = nxt.get("fix_ask")  # True, False, or None when its first prompts cannot tell
+    return {"committed": committed, "reworked": reworked}
+
+
+def settle_outcomes(c, cwd, sessions, outcomes, days=14):
+    """Append outcome records for this repo's recent sessions whose committed/reworked became known."""
+    repo = repo_id(cwd) or measure.repo_of(cwd, c["projects"])
+    since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+    mine = sorted((s for s in sessions.values() if key_of(s) == repo and s.get("ctx_end") and s.get("start")
+                   and (s.get("end") or "")[:10] >= since), key=lambda s: s["start"])
+    todo = [i for i, s in enumerate(mine) if len(outcomes.get(s["session"], {}).keys() & {"committed", "reworked"}) < 2]
+    if not todo:
+        return 0
+    commits = git_commits(cwd, mine[todo[0]]["start"]) if any(mine[i].get("files") for i in todo) else []
+    now, new = time.time(), []
+    for i in todo:
+        sid = mine[i]["session"]
+        o = outcome_of(mine[i], mine[i + 1] if i + 1 < len(mine) else None, commits, now)
+        known = outcomes.setdefault(sid, {})
+        settled = {f: v for f, v in o.items() if v != "pending" and f not in known}
+        if settled:
+            known.update(settled)
+            new.append({"type": "outcome", "session": sid, **settled})
+    append(c, new)
+    return len(new)
+
+
+def review_line(sessions, notes, now=None):
+    """In the flow repo: the review is due when the data suffice, not on a calendar date."""
+    now = now or dt.datetime.now()
+    last = max((n.get("ts") or "" for n in notes if (n.get("text") or "").startswith("review:")), default="")
+    days = (now - dt.datetime.fromisoformat(last)).days if last else None
+    new = sum(bool(s.get("adopted")) and (s.get("end") or "") > last for s in sessions.values())
+    if (days is None or days >= REVIEW_DAYS) and new >= REVIEW_SESSIONS:
+        since = f"{days} days since the last review note" if last else "no review note yet"
+        return f"[flow] review ready: {new} new adopted sessions, {since}: run /flow-review."
+    return ""
+
+
 # ---------- hooks ----------
 def hook_session_start(c, payload):
     if payload.get("source") == "compact":
         return ""
     sid, cwd = payload.get("session_id"), payload.get("cwd") or os.getcwd()
     ingest(c, skip=sid)
-    sessions, verdicts, _ = load(c)
+    extra = {}
+    sessions, verdicts, notes = load(c, extra)
+    settle_outcomes(c, cwd, sessions, extra["outcome"])
     rid = repo_id(cwd)
     repo = rid or measure.repo_of(cwd, c["projects"])
     mine = [s for s in sessions.values() if key_of(s) == repo and s["session"] != sid and s.get("ctx_end")]
@@ -211,6 +346,9 @@ def hook_session_start(c, payload):
                    f"{last['tools']} tool calls, "
                    f"context at end {k(last['ctx_end'])}, closed: {last.get('close') or 'no'}, "
                    f"done-when: {v or 'not recorded'}.")
+    with contextlib.suppress(OSError):
+        if Path(cwd).resolve() == FLOW_ROOT.resolve():
+            out.append(review_line(sessions, notes))
     prog, nxt = Path(cwd) / "progress.json", Path(cwd) / NEXT_PROMPT
     if prog.is_file():
         try:
@@ -222,7 +360,7 @@ def hook_session_start(c, payload):
     elif nxt.is_file():
         day = dt.date.fromtimestamp(nxt.stat().st_mtime).isoformat()
         out.append(f"[flow] next-session prompt: {NEXT_PROMPT} ({day}); offer to run it (/start).")
-    return "\n".join(out)
+    return "\n".join(x for x in out if x)
 
 
 def run_parallel(cmds, cwd, deadline):
@@ -294,10 +432,13 @@ def hook_prompt(c, payload):
     if not path or not Path(path).is_file():
         return ""
     ctx = tail_ctx(path)
-    if ctx < c["limit"]:
-        return ""
-    return (f"[flow] context {k(ctx)} >= {k(c['limit'])}: finish the current step only, then tell the user "
-            "to run /end (or this repo's end skill) and continue in a new session.")
+    if ctx >= c["limit"]:
+        return (f"[flow] context {k(ctx)} >= {k(c['limit'])}: finish the current step only, then tell the user "
+                "to run /end (or this repo's end skill) and continue in a new session.")
+    if ctx >= c["soft"]:
+        return (f"[flow] context {k(ctx)} >= {k(c['soft'])}: close the current step, start no new unit, "
+                "prepare /end (handoff on the next unit).")
+    return ""
 
 
 # ---------- report ----------
@@ -305,49 +446,101 @@ def med(xs):
     return int(statistics.median(xs)) if xs else 0
 
 
-def group_line(name, ss, verdicts, limit):
+def known(ss, extra, field):
+    return [extra["outcome"][s["session"]][field] for s in ss
+            if extra["outcome"].get(s["session"], {}).get(field) is not None]
+
+
+def group_line(name, ss, verdicts, extra, limit, flag=True):
     vs = [verdicts[s["session"]]["verdict"] for s in ss if s["session"] in verdicts]
     yes = vs.count("yes") / len(vs) if vs else None
-    budgeted = [s for s in ss if s.get("budget")]
-    over = sum(s["tools"] > s["budget"] for s in budgeted)
+    com, rew = known(ss, extra, "committed"), known(ss, extra, "reworked")
     closed = sum(bool(s.get("close")) or s["session"] in verdicts for s in ss) / len(ss)
     flags = []
     if yes is not None and len(vs) >= 2 and yes < YES_MIN:
         flags.append(f"done {yes:.0%} < {YES_MIN:.0%}")
     if med([s["ctx_end"] for s in ss]) >= limit:
         flags.append("median context over limit")
-    if budgeted and over / len(budgeted) >= 0.5:
-        flags.append("over budget in >= half the sessions")
-    line = (f"{name}\tn {len(ss)}\tverdicts {len(vs)} (yes {vs.count('yes')}, partial {vs.count('partial')}, "
-            f"no {vs.count('no')})\ttools med {med([s['tools'] for s in ss])}\tover budget {over}/{len(budgeted)}"
+    if len(com) >= OUTCOME_MIN_N and sum(com) / len(com) < COMMITTED_MIN:
+        flags.append(f"committed {sum(com) / len(com):.0%} < {COMMITTED_MIN:.0%}")
+    if len(rew) >= OUTCOME_MIN_N and sum(rew) / len(rew) > REWORKED_MAX:
+        flags.append(f"reworked {sum(rew) / len(rew):.0%} > {REWORKED_MAX:.0%}")
+    flags = flags if flag else []
+    line = (f"{name}\tn {len(ss)}\tverdicts {len(vs)} (yes {vs.count('yes')}, no {vs.count('no')}"
+            + (f", partial {vs.count('partial')} (before v3.3)" if "partial" in vs else "") + ")"
+            f"\ttools med {med([s['tools'] for s in ss])}"
             f"\tctx end med {k(med([s['ctx_end'] for s in ss]))}\tclosed or judged {closed:.0%}"
-            f"\tinterrupts {sum(s.get('interrupts', 0) for s in ss)}"
+            f"\tinterrupts {sum(s.get('interrupts', 0) for s in ss)}\tcommitted {sum(com)}/{len(com)}"
+            f"\treworked {sum(rew)}/{len(rew)}"
             f"\tby check {sum(verdicts[s['session']].get('by') == 'check' for s in ss if s['session'] in verdicts)}"
             f"\tctx end > limit {sum(s['ctx_end'] >= limit for s in ss) / len(ss):.0%}")
     return ("REVIEW " if flags else "") + line + (f"\t[{'; '.join(flags)}]" if flags else "")
 
 
+def plan_cap(units):
+    """Context the plan allows the main session: its own units' caps (a subagent unit costs only its summary)."""
+    return sum(SIZES[u["size"]] for u in units if u.get("exec") != "sub") or SIZES["S"]
+
+
+def sizing_lines(ss, extra):
+    plans = {s["session"]: extra["plan"][s["session"]] for s in ss if extra["plan"].get(s["session"], {}).get("units")}
+    planned = [s for s in ss if s["session"] in plans]
+    units = [u for s in planned for u in plans[s["session"]]["units"]]
+    done = sum(min(plans[s["session"]].get("done") or 0, len(plans[s["session"]]["units"])) for s in planned)
+    within = sum(s["ctx_end"] <= plan_cap(plans[s["session"]]["units"]) for s in planned)
+    by_size = collections.defaultdict(list)
+    for s in planned:
+        main = [u["size"] for u in plans[s["session"]]["units"] if u.get("exec") != "sub"] or ["S"]
+        by_size[max(main, key=lambda z: SIZES[z])].append(s["ctx_end"])
+    subs = [s for s in ss if s.get("sub_n")]
+    rest = [s for s in ss if not s.get("sub_n")]
+    models = collections.Counter()
+    for s in subs:
+        models.update(s.get("sub_models") or {})
+    return [f"### sizing and delegation (units: {', '.join(f'{z} < {k(v)}' for z, v in SIZES.items())}, L split first)",
+            f"planned sessions {len(planned)}/{len(ss)}\tunits done {done}/{len(units)}"
+            f"\tdelegated units {sum(u.get('exec') == 'sub' for u in units)}"
+            f"\tctx end within plan {within}/{len(planned)}"
+            f"\tctx end med by largest main unit {', '.join(f'{z} {k(med(v))} (n {len(v)})' for z, v in sorted(by_size.items())) or '-'}"
+            f"\tsubagents {sum(s['sub_n'] for s in subs)} in {len(subs)} sessions"
+            f"\tsubagent tokens med per session {k(med([s.get('sub_tokens', 0) for s in subs]))}"
+            f"\tmodels {', '.join(f'{m}:{n}' for m, n in models.most_common(3)) or '-'}"
+            + "".join(f"\t{f} with/without subagents {sum(known(subs, extra, f))}/{len(known(subs, extra, f))} vs "
+                      f"{sum(known(rest, extra, f))}/{len(known(rest, extra, f))}" for f in ("committed", "reworked"))]
+
+
 def report(c, days):
     ingest(c)
-    sessions, verdicts, notes = load(c)
+    extra = {}
+    sessions, verdicts, notes = load(c, extra)
     since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
     ss = [s for s in sessions.values() if s.get("ctx_end") and (s.get("end") or "")[:10] >= since]
     if not ss:
         return f"no sessions in the last {days} days"
     hosts = collections.Counter(s.get("host") or "?" for s in ss)
+    adopted = [s for s in ss if s.get("adopted")]
     out = [f"# flow report, last {days} days, {len(ss)} sessions "
            f"({', '.join(f'{h} {n}' for h, n in hosts.most_common())}), context limit {k(c['limit'])}, "
-           f"from _agent/prompts {sum('_agent/prompts/' in (s.get('start_ref') or '') for s in ss)}", "## by repo"]
-    by_repo, by_prompt = collections.defaultdict(list), collections.defaultdict(list)
-    for s in ss:
-        by_repo[key_of(s)].append(s)
-        if s.get("start_ref"):
-            by_prompt[re.sub(r"_v[\d.]+\.md$|\.md$", "", Path(s["start_ref"]).name)].append(s)
-    out += [group_line(r, v, verdicts, c["limit"]) for r, v in sorted(by_repo.items(), key=lambda kv: -len(kv[1]))]
-    out.append("## by start prompt (version suffix dropped)")
-    out += [group_line(p, v, verdicts, c["limit"]) for p, v in sorted(by_prompt.items(), key=lambda kv: -len(kv[1]))]
-    out.append("## all")
-    out.append(group_line("ALL", ss, verdicts, c["limit"]))
+           f"from _agent/prompts {sum('_agent/prompts/' in (s.get('start_ref') or '') for s in ss)}"]
+    for title, group, flag in (("adopted", adopted, True), ("other", [s for s in ss if not s.get("adopted")], False)):
+        out.append(f"## {title} ({len(group)} sessions; {'REVIEW flags' if flag else 'no flags: not in the loop'})")
+        if not group:
+            continue
+        by_repo, by_prompt = collections.defaultdict(list), collections.defaultdict(list)
+        for s in group:
+            by_repo[key_of(s)].append(s)
+            if s.get("start_ref"):
+                by_prompt[re.sub(r"_v[\d.]+\.md$|\.md$", "", Path(s["start_ref"]).name)].append(s)
+        out.append("### by repo")
+        out += [group_line(r, v, verdicts, extra, c["limit"], flag)
+                for r, v in sorted(by_repo.items(), key=lambda kv: -len(kv[1]))]
+        if flag:
+            out.append("### by start prompt (version suffix dropped)")
+            out += [group_line(p, v, verdicts, extra, c["limit"])
+                    for p, v in sorted(by_prompt.items(), key=lambda kv: -len(kv[1]))]
+            out += sizing_lines(group, extra)
+        out.append("### all")
+        out.append(group_line(title.upper(), group, verdicts, extra, c["limit"], flag))
     recent = [n for n in notes if (n.get("ts") or "")[:10] >= since]
     out.append(f"## notes ({len(recent)})")
     out += [f"- {n['ts'][:10]} {n.get('repo') or ''}: {n['text']}" for n in recent[-20:]]
@@ -388,7 +581,33 @@ def now_line(c, cwd):
     s = record_of(f, c, cwd)
     return (f"session {s['session']}: {s['tools']} tool calls (budget {s['budget'] or 'none'}), "
             f"{s['prompts']} prompts, {s['interrupts']} interrupts, context {k(s['ctx_end'])} "
-            f"(peak {k(s['ctx_peak'])}), {s['compactions']} compactions, start: {s['start_ref'] or s['start_type']}")
+            f"(peak {k(s['ctx_peak'])}), {s['compactions']} compactions, {len(s['files'])} files edited, "
+            f"{s['sub_n']} subagents ({k(s['sub_tokens'])} tokens), start: {s['start_ref'] or s['start_type']}")
+
+
+UNIT = re.compile(r"^([SML])(?::(main|sub))?$")
+
+
+def parse_units(text):
+    """"S,M:sub" -> [{"size": "S", "exec": "main"}, {"size": "M", "exec": "sub"}]; L is refused: split it."""
+    units = []
+    for tok in filter(None, (x.strip() for x in text.split(","))):
+        m = UNIT.match(tok)
+        if not m:
+            raise ValueError(f"unit {tok!r}: write S or M, optionally :sub or :main")
+        if m.group(1) == "L":
+            raise ValueError(f"unit {tok!r} is L (more than {k(SIZES['M'])} of context): split it into S/M units")
+        units.append({"size": m.group(1), "exec": m.group(2) or "main"})
+    if not units:
+        raise ValueError("no units")
+    return units
+
+
+def session_id(c, sid, cwd):
+    if sid != "latest":
+        return sid
+    f = latest_transcript(c, cwd)
+    return f.stem if f else None
 
 
 def main(argv=None):
@@ -403,8 +622,14 @@ def main(argv=None):
     p = sub.add_parser("verdict")
     p.add_argument("session")
     p.add_argument("verdict", choices=VERDICTS)
-    p.add_argument("--by", choices=("check", "user"), default="user", help="who judged: the done-when check or the user")
+    p.add_argument("--by", choices=("check",), default="check", help="the done-when check judges; no check, no verdict")
     p.add_argument("--note", default="")
+    p.add_argument("--cwd", default=os.getcwd())
+    p = sub.add_parser("plan")
+    p.add_argument("session")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--units", help="comma list of S|M[:sub], in order (written by /start)")
+    g.add_argument("--done", type=int, help="units completed (written by /end)")
     p.add_argument("--cwd", default=os.getcwd())
     p = sub.add_parser("note")
     p.add_argument("text")
@@ -430,14 +655,21 @@ def main(argv=None):
         print(f"ingested {ingest(c, a.days)} transcripts into {store_file(c)}")
     elif a.cmd == "now":
         print(now_line(c, a.cwd))
-    elif a.cmd == "verdict":
-        sid = a.session
-        if sid == "latest":
-            f = latest_transcript(c, a.cwd)
-            if not f:
-                print("no transcript for this folder", file=sys.stderr)
-                return 1
-            sid = f.stem
+    elif a.cmd in ("verdict", "plan"):
+        sid = session_id(c, a.session, a.cwd)
+        if not sid:
+            print("no transcript for this folder", file=sys.stderr)
+            return 1
+        if a.cmd == "plan":
+            try:
+                rec = {"units": parse_units(a.units)} if a.units is not None else {"done": a.done}
+            except ValueError as e:
+                print(f"plan: {e}", file=sys.stderr)
+                return 2
+            append(c, [{"type": "plan", "session": sid, "ts": ts, **rec}])
+            print(f"plan for {sid}: " + (", ".join(f"{u['size']}:{u['exec']}" for u in rec["units"])
+                                         if "units" in rec else f"{a.done} units done"))
+            return 0
         repo = repo_id(a.cwd) or measure.repo_of(a.cwd, c["projects"])
         append(c, [{"type": "verdict", "session": sid, "verdict": a.verdict, "by": a.by, "ts": ts, "repo": repo,
                        "host": HOST}])

@@ -1,8 +1,9 @@
 # flow
 
 A measured loop for working with Claude Code across many repos and two machines. Every session is
-measured automatically, each repo keeps one tracked state file, and a weekly review turns the numbers
-into better prompts, skills and rules. Design: `docs/decisions/` (ADR 0002 loop, ADR 0003 shared state).
+measured automatically, its outcome is read from git, each repo keeps one tracked state file, and a
+review, started when enough data exist, turns the numbers into better prompts, skills and rules.
+Design: `docs/decisions/` (ADR 0002 loop, ADR 0003 shared state, ADR 0004 outcome, sizing, delegation).
 
 ## What it installs
 - **Hooks** (global, `~/.claude/settings.json`):
@@ -21,14 +22,16 @@ Public repos may hold only generic text; a repo whose state is sensitive is made
 
 ## One session
 1. Open Claude Code. `[flow]` lines show the last session (any machine), the progress summary, commits
-   to pull and decisions taken in the dashboard. A missing verdict is asked once: yes / partial / no.
-2. `/start`: pull if needed, apply decisions, read the handoff, state goal, done-when, budget; your OK.
-3. Work. Above 250k of context Claude finishes the step and stops.
-4. `/end`: measure, verdict, update and check `progress.json`, propose one commit message. You commit
-   and push (push before moving to the other machine).
-5. Weekly in this repo: `/flow-review` (report, ≤ 3 changes after your OK).
+   to pull and decisions taken in the dashboard. Nothing is asked: the outcome of earlier sessions
+   (committed, reworked) is read from git.
+2. `/start`: pull if needed, apply decisions, read the handoff, state goal, done-when and units sized by
+   context (S, M; L is split), each with its executor (subagent or main session); your OK.
+3. Work. At 150k of context Claude closes the step and prepares `/end`; at 250k it stops.
+4. `/end`: measure, record the check's result and the units done, update and check `progress.json`,
+   propose one commit message. You commit and push (push before moving to the other machine).
+5. In this repo, when the start hook says "review ready": `/flow-review` (≤ 3 changes after your OK).
 
-Time: ~1 min per session, ~10 min per week. Forgot `/end`? The numbers are recorded at the next start.
+Time: ~1 min per session, ~10 min per review. Forgot `/end`? The numbers are recorded at the next start.
 
 ## Install on a machine
 ```bash
