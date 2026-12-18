@@ -25,6 +25,11 @@
       "weight": 2
     },
     {
+      "name": "v3.4: retro at /end on sessions with friction, lessons as checks or pointers",
+      "status": "active",
+      "weight": 1
+    },
+    {
       "name": "Review against the ADR 0004 thresholds, when the start hook says review ready",
       "status": "active",
       "weight": 1
@@ -46,19 +51,21 @@
     }
   ],
   "next": [
+    "Build the /end retro with _agent/prompts/end-retro_v1.md (units A and B)",
     "Measure v3.3 in normal work in the adopted repos (/start records units, /end the units done) until review ready",
     "When the start hook prints review ready: /flow-review on the adopted section, sizing and delegation lines",
     "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)"
   ],
   "handoff": {
-    "goal": "Review the loop when the start hook prints review ready: committed, reworked, sizing and delegation on adopted sessions; at most 3 changes",
-    "done_when": "python3 -m unittest discover -s tests passes and python3 scripts/flow_hook.py report --days 14 | grep -c 'review:' grows by one note per applied change",
-    "budget": 30,
+    "goal": "Retro at /end on sessions with friction: trigger in flow_hook.py, retro.md, report lessons section; then the 7 legacy lessons as first case",
+    "done_when": "python3 -m unittest discover -s tests passes; flow_hook.py now | grep -c 'retro:' = 1; report --days 1 | grep -c 'lesson: ' >= 7",
+    "budget": 45,
     "read": [
-      "skills/flow-review/SKILL.md",
-      "docs/decisions/0004-outcome-sizing-delegation.md: thresholds table"
+      "_agent/prompts/end-retro_v1.md",
+      "skills/end/SKILL.md",
+      "scripts/flow_hook.py: now_line, record_of"
     ],
-    "skip": "session transcripts; the adopted repos' files: the report is the measure"
+    "skip": "session transcripts; the review against ADR 0004 waits for review ready"
   },
   "decisions": [
     {
