@@ -61,6 +61,7 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - Absolute paths in prompts and briefs. Search `~/projects` before `/`; never `find /`.
 - Every `curl`: `-sf --max-time 30`; an HTTP error fails, it is never saved as a file.
 - Kill by PID, never `pkill -f <pattern>`.
+- No command waits for input: check that a tool exists before using it (`command -v`), quote file variables, `</dev/null` on long commands.
 - Runs > 2 min: in background, report progress after 2 min; a flat line = stalled, stop it.
 - Scripts that parse text: `LC_ALL=C`, plain `grep -E`; print the hit count before trusting a 0.
 - Commands handed to the user run as pasted: no placeholder to replace (read the value into a variable), one secret per block, and a last line that shows whether it worked.
