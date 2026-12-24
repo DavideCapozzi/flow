@@ -52,20 +52,21 @@
     }
   ],
   "next": [
-    "Measurement campaign on flow, phase 1: build and calibrate the replay bench, prepare the fix of the hook's outcome signals, then hand off phase 2 (flow against no flow)",
+    "Measurement campaign on flow, phase 1 again: new checks that the session history made foreseeable (first on 1-2 cases), calibrate the judge, then the fix of the hook's outcome signals with a warning above 3 subagents",
     "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)",
     "Measure v3.4 in normal work in the adopted repos (units at /start and /end, retro when due) until review ready",
     "When the start hook prints review ready: /flow-review on the adopted section, sizing, delegation and lessons lines",
     "If retros trigger on false correction requests: narrow the correction pattern in /flow-review, not in a session"
   ],
   "handoff": {
-    "goal": "Measurement campaign on flow, phase 1: build and calibrate the replay bench, prepare the fix of the hook's outcome signals, then hand off phase 2 (flow against no flow)",
-    "done_when": "python3 _agent/bench/calibrate.py exits 0 and prints the five calibration tests; campaign.json holds cases, checks, thresholds and cost; the user answered D1, D2 and D3; tests and progress check pass",
+    "goal": "Measurement campaign on flow, phase 1 again: new checks that the session history made foreseeable (first on 1-2 cases), calibrate the judge, then the fix of the hook's outcome signals with a warning above 3 subagents",
+    "done_when": "python3 _agent/bench/calibrate.py exits 0 with six tests (the sixth: today's version scores between 20% and 80%); the hook fix and the subagent warning are active, with tests, and all tests in tests/ exit 0; progress check passes",
     "budget": 45,
     "read": [
+      "_agent/bench/campaign.json",
       "_agent/prompts/flow-evolve_v2.md"
     ],
-    "skip": "transcripts, ADRs, flow_hook.py in full; adopting other repos waits"
+    "skip": "the prompts already generated in the bench (the check writer must not see them), transcripts, ADRs, flow_hook.py in full"
   },
   "decisions": [
     {
@@ -96,17 +97,7 @@
         "leave it, test only /next-prompt"
       ],
       "due": null,
-      "answer": null
-    },
-    {
-      "id": "Q4",
-      "question": "What is the cost cap per session for the measurement campaign (list prices)?",
-      "options": [
-        "20 USD: one improvement round",
-        "50 USD: also the comparison with no flow"
-      ],
-      "due": null,
-      "answer": null
+      "answer": "fix the link, so /start and /end can be tested too"
     }
   ]
 }

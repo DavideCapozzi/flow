@@ -4,6 +4,7 @@
 Goal: <what changes in the repo when this session succeeds>
 Done when: <a runnable check: test command, `ls` of an artifact, `grep -c` with the expected count>
 Units: <S|M[:sub], in order; L is split first> · call estimate <N> (from flow_hook.py budget)
+  (building a measure, benchmark or judge: the first unit tries it on 1-2 cases and shows that it tells a poor result from a good one, with what was known at the time; only then build the full suite)
   (making something faster: bringing in gains already proven and looking for new ones are two units; each round of build and measure counts)
 Decision at stake: <what the user decides with the result>
 
