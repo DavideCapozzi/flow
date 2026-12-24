@@ -52,18 +52,18 @@
     }
   ],
   "next": [
-    "Test versions of /next-prompt on past cases, draft a multi-agent super-prompt and prune unused rules; end with 3 recommendations",
+    "Measurement campaign on flow, phase 1: build and calibrate the replay bench, prepare the fix of the hook's outcome signals, then hand off phase 2 (flow against no flow)",
     "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)",
     "Measure v3.4 in normal work in the adopted repos (units at /start and /end, retro when due) until review ready",
     "When the start hook prints review ready: /flow-review on the adopted section, sizing, delegation and lessons lines",
     "If retros trigger on false correction requests: narrow the correction pattern in /flow-review, not in a session"
   ],
   "handoff": {
-    "goal": "Test versions of /next-prompt on past cases, draft a multi-agent super-prompt and prune unused rules; end with 3 recommendations",
-    "done_when": "python3 _agent/bench/score.py --run run1 exits 0 and prints the table per version; the user chose what to activate; tests and progress check pass",
+    "goal": "Measurement campaign on flow, phase 1: build and calibrate the replay bench, prepare the fix of the hook's outcome signals, then hand off phase 2 (flow against no flow)",
+    "done_when": "python3 _agent/bench/calibrate.py exits 0 and prints the five calibration tests; campaign.json holds cases, checks, thresholds and cost; the user answered D1, D2 and D3; tests and progress check pass",
     "budget": 45,
     "read": [
-      "_agent/prompts/flow-evolve_v1.md"
+      "_agent/prompts/flow-evolve_v2.md"
     ],
     "skip": "transcripts, ADRs, flow_hook.py in full; adopting other repos waits"
   },
@@ -84,6 +84,26 @@
       "options": [
         "after the second adopted repo",
         "after the review confirms the loop"
+      ],
+      "due": null,
+      "answer": null
+    },
+    {
+      "id": "Q3",
+      "question": "Should the replay bench run cases that need Bash? A linked Docker config folder blocks the eval sandbox",
+      "options": [
+        "fix the link, so /start and /end can be tested too",
+        "leave it, test only /next-prompt"
+      ],
+      "due": null,
+      "answer": null
+    },
+    {
+      "id": "Q4",
+      "question": "What is the cost cap per session for the measurement campaign (list prices)?",
+      "options": [
+        "20 USD: one improvement round",
+        "50 USD: also the comparison with no flow"
       ],
       "due": null,
       "answer": null
