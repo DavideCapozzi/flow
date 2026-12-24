@@ -15,7 +15,8 @@ disable-model-invocation: true
 3. Read, in order and nothing else: the prompt file the user named, else `progress.json` (`handoff`,
    `next`, open `decisions`); no `progress.json` → `_agent/NEXT_SESSION.md` and suggest
    `$FLOW_HOME/scripts/init.sh .`. Then `$FLOW_HOME/flow.md` (the rules, ~1.5k tokens).
-4. A repo start skill in `.claude/skills/` (e.g. `session-start`) adds repo checks: run it too, but its
+4. A repo start skill in `.claude/skills/` (e.g. `session-start`) adds repo checks: read it by path and run it
+   yourself, never ask the user to type it; its
    state files yield to `progress.json` once the repo has one.
 5. Units: split the goal into ordered units, each with a context size by fixed caps: S < 50k, M < 120k;
    larger is L → split it (the plan command refuses L). Executor by fixed rule, never by taste:

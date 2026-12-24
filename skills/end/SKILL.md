@@ -1,18 +1,20 @@
 ---
 name: end
-description: Close a work session in any repo - measure it, judge the done-when by its check, record the units done, update the tracked progress.json (state, next steps, handoff, open decisions), check its privacy, propose one commit message. Installed from the flow repo.
+description: Close a work session in any repo - measure it, judge the done-when by its check, record the units done, update the tracked progress.json (state, next steps, handoff, open decisions), check its privacy, give one git command (add, commit, push) for the user to paste. Installed from the flow repo.
 disable-model-invocation: true
 ---
 # end (flow; cap: this file ≤40 lines, output ≤ 20 lines)
 
 F="$FLOW_HOME/scripts" (set by flow's install.sh).
 
-1. Measure: `python3 "$F/flow_hook.py" now` (calls, context, files edited, subagents).
-2. Done-when (from the start prompt or the `progress.json` handoff) is the stop rule. Runnable check →
+1. Done-when (from the start prompt or the `progress.json` handoff) is the stop rule. Runnable check →
    run it and record, never ask: `python3 "$F/flow_hook.py" verdict latest yes|no --note "<lesson>"`.
    No runnable check → record no verdict (commits and rework are measured from git). `<lesson>`: one
    generic line `evidence (unit) → change`, no data, names or paths; none → no `--note`.
    Units: `python3 "$F/flow_hook.py" plan latest --done N` (N units of the /start plan completed).
+   Another session open in the same repo → `latest` is the wrong one: pass this session's SID instead.
+2. Measure: `python3 "$F/flow_hook.py" now` (calls, context, files edited, subagents, `retro:`).
+   `retro: due (...)` → read `retro.md` next to this file and follow it; `retro: skip` → no retro, no question.
 3. Update `progress.json` (no file → `bash "$F/init.sh" .` first), within the schema limits:
    `updated` today, `phase`, milestone statuses, `next` (≤ 5), `handoff` for the next session (goal,
    `done_when` as a runnable check, `budget` = estimate from `python3 "$F/flow_hook.py" budget`,
@@ -23,9 +25,16 @@ F="$FLOW_HOME/scripts" (set by flow's install.sh).
    `python3 "$F/progress.py" check progress.json` (add `--public` if PUBLIC). Any hit in a public repo →
    reword generically; if the state cannot be told without sensitive detail (patients, lab data,
    unpublished results, people), tell the user the repo should be private. Never change visibility yourself.
-5. A repo end skill (e.g. `session-end`) adds repo checks: run them; do not duplicate state that
+5. A repo end skill (e.g. `.claude/skills/session-end/SKILL.md`) adds repo checks: read it by path and run them
+   yourself, before step 3, never ask the user to type it; do not duplicate state that
    `progress.json` now holds. Scratch notes go to `_agent/` (gitignored).
-6. Propose, never run: ONE commit message, one line `type(scope): description`, for all uncommitted tracked
-   changes, `progress.json` included. If the next session may run on the other machine: remind to push.
+6. Give, never run: ONE code block with one line that works as pasted from any folder (at /end this replaces
+   the bare commit message): `cd <repo> && git add <paths> && git commit -m '<message>' && git push`.
+   - `<paths>`: explicit, from `git status --porcelain -uall`, never `-A` or `.`: all tracked changes, `progress.json`
+     and the untracked files that belong to the project. Leave out secrets, data, generated outputs, scratch and
+     files > 5 MB; PUBLIC repo → read each untracked file first. Name what is left out in one line, with the reason.
+   - `<message>`: one line `type(scope): description` for all of it, no `'` inside.
+   - Remote ahead → `git pull --rebase` before the push; no upstream → `git push -u origin HEAD`; no remote → no
+     push. Nothing to commit → say so, no block.
 7. Last line: "Next: open a new session and type /start". If the next session changes direction or takes
    decisions and no prompt was written this session, suggest `/next-prompt <goals>` before closing.

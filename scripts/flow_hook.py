@@ -9,11 +9,12 @@ Hooks (installed globally by scripts/install.sh; stdin = hook payload, stdout go
                                  above FLOW_CTX_LIMIT: finish the step, then /end
 CLI:
   flow_hook.py ingest [--days 60]          measure transcripts not yet in the store
-  flow_hook.py now [--cwd DIR]             metrics of the newest session of DIR (used by /end)
+  flow_hook.py now [--cwd DIR]             metrics of the newest session of DIR and whether its retro is due (/end)
   flow_hook.py verdict SID|latest yes|no [--note TEXT] [--cwd DIR]   done-when judged by its check
   flow_hook.py plan SID|latest --units S,M:sub,...|--done N [--cwd DIR]  units planned by /start, done at /end
   flow_hook.py budget [--cwd DIR]          call estimate for the next handoff (an estimate, never a threshold)
-  flow_hook.py note TEXT                   a workflow note or an applied review change ("review: ...")
+  flow_hook.py note TEXT                   a workflow note, a retro lesson ("lesson: applied|skipped <dest>: ...")
+                                           or an applied review change ("review: ...")
   flow_hook.py report [--days 14]          adopted repos (with REVIEW flags) and other repos (used by /flow-review)
 
 Outcome, without asking anyone: committed = a commit on any ref touches a file the session edited, between
@@ -66,6 +67,8 @@ REWORKED_MAX = 0.25  # ... or above this rework rate,
 OUTCOME_MIN_N = 4  # with at least this many sessions where the value is known
 SIZES = {"S": 50_000, "M": 120_000}  # unit context caps; L (more than M) is split before the session starts
 REVIEW_DAYS, REVIEW_SESSIONS = 7, 15  # "review ready": days since the last review note, new adopted sessions
+LESSON_ACCEPT_MIN = 0.30  # retro candidates applied below this share (>= OUTCOME_MIN_N candidates): flagged (ADR 0005)
+LESSON = re.compile(r"^lesson: (applied|skipped) (\w+): ")
 FLOW_ROOT = SELF.parent.parent
 
 
@@ -211,8 +214,8 @@ def ingest(c, days=60, skip=None):
     for f in sorted(c["root"].glob("*/*.jsonl")):
         st = f.stat()
         old = sessions.get(f.stem, {})
-        if f.stem == skip or st.st_mtime < cutoff or (old.get("size") == st.st_size and "adopted" in old):
-            continue  # records written before v3.3 lack "adopted" (and files, subagents): measured again once
+        if f.stem == skip or st.st_mtime < cutoff or (old.get("size") == st.st_size and "corrections" in old):
+            continue  # records written before v3.4 lack "corrections" (v3.3: adopted, files): measured again once
         new.append(record_of(f, c))
     append(c, new)
     return len(new)
@@ -509,6 +512,40 @@ def sizing_lines(ss, extra):
                       f"{sum(known(rest, extra, f))}/{len(known(rest, extra, f))}" for f in ("committed", "reworked"))]
 
 
+def retro_due(s, verdict=None, plan=None):
+    """Why the session's /end runs a retro (deterministic, ADR 0005): interrupts, correction requests, done-when
+    verdict no, planned units not completed. [] = smooth session: no retro, no extra question."""
+    why = [f"{f} {s[f]}" for f in ("interrupts", "corrections") if s.get(f)]
+    if (verdict or {}).get("verdict") == "no":
+        why.append("verdict no")
+    units, done = (plan or {}).get("units") or [], (plan or {}).get("done")
+    if units and done is not None and done < len(units):
+        why.append(f"units done {done}/{len(units)}")
+    return why
+
+
+def retro_text(why):
+    return f"retro: due ({', '.join(why)})" if why else "retro: skip"
+
+
+def lessons_lines(ss, verdicts, extra, notes):
+    """Retro trigger rate over the sessions, then the lesson notes: retros, candidates, applied, by destination."""
+    due = sum(bool(retro_due(s, verdicts.get(s["session"]), extra["plan"].get(s["session"]))) for s in ss)
+    found = [(n, m) for n in notes if (m := LESSON.match(n.get("text") or ""))]
+    applied = sum(m.group(1) == "applied" for _, m in found)
+    by = collections.defaultdict(lambda: [0, 0])
+    for _, m in found:
+        by[m.group(2)][0] += m.group(1) == "applied"
+        by[m.group(2)][1] += 1
+    share = applied / len(found) if found else 0
+    flag = len(found) >= OUTCOME_MIN_N and share < LESSON_ACCEPT_MIN
+    line = (f"retro due {due}/{len(ss)} sessions\tretros {len({n.get('session') or n['ts'][:16] for n, _ in found})}"
+            f"\tcandidates {len(found)}\tapplied {applied} ({share:.0%})"
+            f"\tby destination {', '.join(f'{d} {a}/{n}' for d, (a, n) in sorted(by.items())) or '-'}")
+    return [f"## lessons (retro at /end; applied >= {LESSON_ACCEPT_MIN:.0%} of candidates)",
+            ("REVIEW " + line + f"\t[applied {share:.0%} < {LESSON_ACCEPT_MIN:.0%}]") if flag else line]
+
+
 def report(c, days):
     ingest(c)
     extra = {}
@@ -542,6 +579,7 @@ def report(c, days):
         out.append("### all")
         out.append(group_line(title.upper(), group, verdicts, extra, c["limit"], flag))
     recent = [n for n in notes if (n.get("ts") or "")[:10] >= since]
+    out += lessons_lines(ss, verdicts, extra, recent)
     out.append(f"## notes ({len(recent)})")
     out += [f"- {n['ts'][:10]} {n.get('repo') or ''}: {n['text']}" for n in recent[-20:]]
     return "\n".join(out)
@@ -579,10 +617,14 @@ def now_line(c, cwd):
     if not f:
         return "no transcript for this folder"
     s = record_of(f, c, cwd)
+    extra = {}
+    _, verdicts, _ = load(c, extra)
+    why = retro_due(s, verdicts.get(s["session"]), extra["plan"].get(s["session"]))
     return (f"session {s['session']}: {s['tools']} tool calls (budget {s['budget'] or 'none'}), "
             f"{s['prompts']} prompts, {s['interrupts']} interrupts, context {k(s['ctx_end'])} "
             f"(peak {k(s['ctx_peak'])}), {s['compactions']} compactions, {len(s['files'])} files edited, "
-            f"{s['sub_n']} subagents ({k(s['sub_tokens'])} tokens), start: {s['start_ref'] or s['start_type']}")
+            f"{s['sub_n']} subagents ({k(s['sub_tokens'])} tokens), start: {s['start_ref'] or s['start_type']}, "
+            f"corrections {s['corrections']} · {retro_text(why)}")
 
 
 UNIT = re.compile(r"^([SML])(?::(main|sub))?$")
@@ -677,7 +719,7 @@ def main(argv=None):
             append(c, [{"type": "note", "session": sid, "text": a.note, "ts": ts, "repo": repo}])
         print(f"recorded {a.verdict} for {sid}")
     elif a.cmd == "note":
-        append(c, [{"type": "note", "text": a.text, "ts": ts, "host": HOST,
+        append(c, [{"type": "note", "text": a.text, "ts": ts, "host": HOST, "session": session_id(c, "latest", a.cwd),
                     "repo": repo_id(a.cwd) or measure.repo_of(a.cwd, c["projects"])}])
         print("noted")
     elif a.cmd == "budget":

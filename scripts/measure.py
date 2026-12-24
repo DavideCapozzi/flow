@@ -13,7 +13,8 @@ Per session: tool calls, user prompts, interrupts, context at the last main-chai
 (input + cache-creation + cache-read tokens), peak context, auto-compactions, closing slash command,
 start type (prompt file from --prompts-dir, other .md file, free text), main model, files edited by
 Edit/Write tools, fix_ask (one of the first free-text prompts asks for a correction; None when the first
-prompts are only commands or file references: undecidable, never counted as yes).
+prompts are only commands or file references: undecidable, never counted as yes), corrections (every free-text
+prompt that asks for a correction; it feeds the retro trigger of /end).
 """
 
 import argparse
@@ -33,6 +34,7 @@ EDIT_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path
 FIX = re.compile(r"\b(fix|bug|broken|wrong|revert|undo|regression|not working|doesn'?t work|still fails?|"
                  r"correggi|sistema|non funziona|sbagliat\w*|errore|rotto|ripristina|annulla)\b", re.I)
 FIX_PROMPTS = 3  # free-text prompts scanned for a correction request
+REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)  # injected text, not the user's
 
 
 def ctx_tokens(usage):
@@ -68,6 +70,7 @@ def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE
         "file": path.name, "repo": None, "cwd": None, "start": None, "end": None, "tools": set(), "prompts": 0,
         "interrupts": 0, "ctx_end": 0, "ctx_peak": 0, "compactions": 0, "close": "", "start_type": "", "start_ref": "",
         "models": collections.Counter(), "edited": set(), "fix_ask": None, "_free": 0,
+        "corrections": 0,
     }
     for line in path.read_text(errors="replace").splitlines():
         try:
@@ -113,6 +116,8 @@ def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE
                 if close_re.search(c):
                     s["close"] = c
             s["prompts"] += 1
+            if not cmds and FIX.search(REMINDER.sub("", text)):
+                s["corrections"] += 1
             if not cmds and s["_free"] < FIX_PROMPTS and s["fix_ask"] is not True:
                 s["_free"] += 1
                 if FIX.search(text):

@@ -13,7 +13,8 @@ H="$FLOW_HOME/scripts/flow_hook.py". No subagents. Do not open transcripts: only
    reworked ≤ 25% (≥ 4 known); median context at end < FLOW_CTX_LIMIT; closed or judged ≥ 70%.
    Sizing line: ctx within plan ≥ 70% of planned sessions, else retune `SIZES`; delegation: compare
    committed/reworked of sessions with and without subagents before widening or narrowing the rule.
-   The call budget is an estimate, never a threshold.
+   The call budget is an estimate, never a threshold. Lessons (ADR 0005): retro candidates applied
+   ≥ 30% (`LESSON_ACCEPT_MIN`, ≥ 4 candidates); below → narrow the retro trigger or the destinations.
 3. For each REVIEW line (most sessions first, at most 3) read only what can change: the head of the
    flagged prompt in `~/projects/prompts/`, the skill it used, or the `flow.md` section. Propose:
    `evidence (number from the report) → change → file → metric expected to move`.

@@ -222,6 +222,46 @@ class FlowHookTest(unittest.TestCase):
                                                "message": {"content": x}}) for i, x in enumerate(prompts)))
             self.assertIs(flow_hook.measure.parse_session(f, self.projects)["fix_ask"], want, prompts)
 
+    def test_retro_smooth_skip(self):
+        s = {"interrupts": 0, "corrections": 0}
+        self.assertEqual(flow_hook.retro_due(s, {"verdict": "yes"}, {"units": [{}, {}], "done": 2}), [])
+        self.assertEqual(flow_hook.retro_due(s, None, {"units": [{}]}), [])  # done not recorded: undecidable
+        self.assertEqual(flow_hook.retro_text([]), "retro: skip")
+
+    def test_retro_interrupt_due(self):
+        why = flow_hook.retro_due({"interrupts": 2, "corrections": 0})
+        self.assertEqual(flow_hook.retro_text(why), "retro: due (interrupts 2)")
+
+    def test_retro_correction_due(self):
+        f = Path(self.tmp.name) / "fx.jsonl"
+        texts = ("<command-name>/start</command-name>", "go on", "add a plot",
+                 "<system-reminder>a broken hook</system-reminder>ok", "no, the axis is wrong")
+        f.write_text("\n".join(json.dumps({"type": "user", "timestamp": f"{TODAY}T09:00:0{i}Z", "cwd": str(self.cwd),
+                                           "message": {"content": x}}) for i, x in enumerate(texts)))
+        s = flow_hook.measure.parse_session(f, self.projects)
+        self.assertEqual(s["corrections"], 1)  # the 5th prompt counts (past the 3 of fix_ask); reminders do not
+        self.assertEqual(flow_hook.retro_due(s), ["corrections 1"])
+
+    def test_retro_verdict_no_and_units_due(self):
+        s = {"interrupts": 0, "corrections": 0}
+        self.assertEqual(flow_hook.retro_due(s, {"verdict": "no"}), ["verdict no"])
+        self.assertEqual(flow_hook.retro_due(s, None, {"units": [{}, {}], "done": 1}), ["units done 1/2"])
+
+    def test_retro_now_and_lessons_report(self):
+        self.write_progress()
+        os.utime(self.folder / "cur.jsonl", (2e9, 2e9))  # newest transcript = latest
+        self.run_cli(["verdict", "latest", "no", "--cwd", str(self.cwd)])
+        _, out = self.run_cli(["now", "--cwd", str(self.cwd)])
+        self.assertIn("corrections 0 · retro: due (verdict no)", out)
+        for text in ("lesson: applied check: a test for x", "lesson: skipped pointer: y", "lesson: skipped note: z",
+                     "lesson: skipped rule: w"):
+            self.run_cli(["note", text, "--cwd", str(self.cwd)])
+        _, rep = self.run_cli(["report", "--days", "14"])
+        i = rep.splitlines().index("## lessons (retro at /end; applied >= 30% of candidates)")
+        line = rep.splitlines()[i + 1]
+        self.assertTrue(line.startswith("REVIEW retro due 1/2 sessions\tretros 1\tcandidates 4\tapplied 1 (25%)"), line)
+        self.assertIn("by destination check 1/1, note 0/1, pointer 0/1, rule 0/1\t[applied 25% < 30%]", line)
+
     def test_committed_and_reworked_at_start(self):
         self.git("init", "-q")
         (self.cwd / "a.py").write_text("x\n")

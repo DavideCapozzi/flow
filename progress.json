@@ -1,8 +1,9 @@
 {
   "schema": 1,
   "title": "flow",
-  "phase": "v3.3 trial: outcome from git, sizing and delegation measured, laptop only",
-  "updated": "2026-12-18",
+  "kind": "tool",
+  "phase": "v3.4 trial: outcome from git, sizing, delegation and retro lessons measured, laptop only",
+  "updated": "2026-12-24",
   "milestones": [
     {
       "name": "Measured loop live: hooks, /start, /end, /flow-review",
@@ -26,7 +27,7 @@
     },
     {
       "name": "v3.4: retro at /end on sessions with friction, lessons as checks or pointers",
-      "status": "active",
+      "status": "done",
       "weight": 1
     },
     {
@@ -51,21 +52,20 @@
     }
   ],
   "next": [
-    "Build the /end retro with _agent/prompts/end-retro_v1.md (units A and B)",
-    "Measure v3.3 in normal work in the adopted repos (/start records units, /end the units done) until review ready",
-    "When the start hook prints review ready: /flow-review on the adopted section, sizing and delegation lines",
-    "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)"
+    "Test versions of /next-prompt on past cases, draft a multi-agent super-prompt and prune unused rules; end with 3 recommendations",
+    "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)",
+    "Measure v3.4 in normal work in the adopted repos (units at /start and /end, retro when due) until review ready",
+    "When the start hook prints review ready: /flow-review on the adopted section, sizing, delegation and lessons lines",
+    "If retros trigger on false correction requests: narrow the correction pattern in /flow-review, not in a session"
   ],
   "handoff": {
-    "goal": "Retro at /end on sessions with friction: trigger in flow_hook.py, retro.md, report lessons section; then the 7 legacy lessons as first case",
-    "done_when": "python3 -m unittest discover -s tests passes; flow_hook.py now | grep -c 'retro:' = 1; report --days 1 | grep -c 'lesson: ' >= 7",
+    "goal": "Test versions of /next-prompt on past cases, draft a multi-agent super-prompt and prune unused rules; end with 3 recommendations",
+    "done_when": "python3 _agent/bench/score.py --run run1 exits 0 and prints the table per version; the user chose what to activate; tests and progress check pass",
     "budget": 45,
     "read": [
-      "_agent/prompts/end-retro_v1.md",
-      "skills/end/SKILL.md",
-      "scripts/flow_hook.py: now_line, record_of"
+      "_agent/prompts/flow-evolve_v1.md"
     ],
-    "skip": "session transcripts; the review against ADR 0004 waits for review ready"
+    "skip": "transcripts, ADRs, flow_hook.py in full; adopting other repos waits"
   },
   "decisions": [
     {

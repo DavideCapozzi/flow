@@ -1,4 +1,4 @@
-# Module: research (v1.0, 2026-11-30)
+# Module: research (v1.1, 2026-12-18)
 
 For hypothesis-driven repos that read literature and query public data. Read when the repo's `CLAUDE.md` or `STATE.md` names it. Core rules in `flow.md` still apply.
 
@@ -22,3 +22,8 @@ For hypothesis-driven repos that read literature and query public data. Read whe
 - `EVIDENCE.md`: one fact per line with an id, a tag and a source; decisions cite ids.
 - A negative: "not found after N searches (strings: …; depth: titles | abstracts | full text)".
 - Route table per machine with the date tested, plus a blocked list with the alternative; add a line when a route is found or lost.
+
+## 5. Questions and audits
+- A question that introduces a parameter says in its first sentence what the parameter decides and what it changes on this data.
+- Auditing presented results: check each model's flags against the text that presents it; dump one table's raw layout (blank vs NA, spacing) before writing cell comparisons.
+- Figures for publication: what is drawn must match the numbers reported beside it (test it where it can be computed), and every new or changed figure is opened and looked at before it is handed over.
