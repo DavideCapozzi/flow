@@ -29,7 +29,7 @@ Public repos may hold only generic text; a repo whose state is sensitive is made
 3. Work. At 150k of context Claude closes the step and prepares `/end`; at 250k it stops.
 4. `/end`: measure, record the check's result and the units done, update and check `progress.json`,
    give one git command (add, commit, push) that you paste. Repo-specific start/end skills run by themselves.
-5. In this repo, when the start hook says "review ready": `/flow-review` (≤ 3 changes after your OK).
+5. In this repo, when the start hook says "review ready": `/flow-review` (≤ 3 changes after your OK; earlier ones judged keep, revert or merge).
 
 Time: ~1 min per session, ~10 min per review. Forgot `/end`? The numbers are recorded at the next start.
 

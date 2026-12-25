@@ -1,14 +1,16 @@
-# flow — rules for Claude Code sessions (v3.6, 2026-12-25)
+# flow — rules for Claude Code sessions (v3.7, 2026-12-25)
 
 Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The user's global
 `~/.claude/CLAUDE.md` and the repo's `CLAUDE.md` win where they are stricter. Work-type modules:
-`modules/<type>.md`, read only when the repo says so. Design: ADR 0002 (measured loop), ADR 0003 (shared state), ADR 0004 (outcome, sizing, delegation), ADR 0005 (retro).
+`modules/<type>.md`, read only when the repo says so. Design: ADR 0002 (measured loop), ADR 0003 (shared state), ADR 0004 (outcome, sizing, delegation), ADR 0005 (retro), ADR 0006 (filter, assessment of changes).
 
 ## 1. The session loop
 - **Measured for free.** A global SessionStart hook measures every earlier session (tool calls, context
   at end, compactions, interrupts, files edited, subagents and their tokens) into
   `$FLOW_DATA/records-<host>.jsonl`, keyed by the repo's git remote. `FLOW_DATA` is a clone of the private
   `flow-data` repo, so laptop and workstation merge.
+- **Versions.** The start hook logs when the version in this file's title changes; the report groups sessions by the version
+  live at their start. A change to what sessions do (rules, skills, prompt template, warnings) raises it; one to measuring alone does not.
 - **Outcome from git, not from questions.** At the next start in the same repo the hook settles each
   session's `committed` (a commit before the next session starts, or one touching its edited files within 48 h)
   and `reworked` (the next session changes the same files and asks for a correction). Undecidable → null, never yes. Only repos with
@@ -34,15 +36,18 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
   (never ask), without one record nothing; record the units done; one generic lesson as a note; update
   `progress.json` and run its check (`--public` in a public repo); give one pasteable git command (add, commit, push).
   **Retro** only when `now` prints `retro: due` (interrupts, correction requests, verdict no, units not done):
-  ≤ 3 lessons from moments of the session, each with a destination (check > pointer > rule > note), one
-  multiSelect question, apply the chosen, a `lesson:` note per candidate. Smooth sessions: no question.
+  ≤ 3 lessons from moments of the session, each with a destination (check > pointer > rule), filtered by a script on how often
+  the problem was seen and what it cost; at most one changes flow. `(FLOW)` = strong evidence and a small change, not a proven
+  gain. One multiSelect question, apply the chosen; the dropped ones leave a `friction:` note. Smooth sessions: no question.
 - **Next prompt** (`/next-prompt <goals and cautions>`): for a session that changes direction or takes
   decisions. The user gives only intent; the skill compares the start prompt with what happened, asks only
   for missing criteria, writes `_agent/prompts/<topic>_v<N>.md` and points the handoff at it. The report
   groups sessions by prompt name, so v<N+1> is measured against v<N>.
 - **Review** (`/flow-review`, in this repo, when the start hook prints "review ready": ≥ 7 days and
   ≥ 15 new adopted sessions since the last `review:` note): the report flags adopted repos and prompts
-  under threshold; at most 3 changes, applied after the user's OK, each logged as a `review:` note.
+  under threshold; at most 3 changes, applied after the user's OK, each logged as a `review:` note and recorded with the number
+  it should move (`change add`). From 15 sessions on, each is judged alone and with its version: keep, revert or merge.
+  Every review also merges or removes at least one overlapping rule.
 
 ## 2. Pareto first
 - **Value test** before any read, search, check, question or subagent: name the decision it could change. None → skip it.
@@ -84,6 +89,9 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - What a paper found: re-read the source (full text or abstract) before repeating a claim from notes or memory to the user or in outgoing text.
 
 ## Changelog
+- v3.7 (2026-12-25): retro candidates filtered by a script, `(FLOW)` mark, at most one change to flow per session; changes
+  recorded with a metric and judged at the review, which also merges or removes a rule (ADR 0006).
+- 2026-12-25: flow versions logged at start, `### by flow version` in the report (measuring only, still v3.6).
 - v3.6 (2026-12-25, review): the report settles outcomes in every adopted repo on the machine and counts those of an older
   rule as unknown; unit caps count the ~45k of the start, S 60k, main units up to 180k; `Quick check:` in the prompt.
 - 2026-12-25: with work split over several sessions, the done-when at start covers only the units taken (retro).

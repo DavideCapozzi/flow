@@ -359,6 +359,81 @@ class FlowHookTest(unittest.TestCase):
         nxt["end"] = iso(now - 2 * 3600)
         self.assertIs(flow_hook.outcome_of(work, nxt, [], now)["reworked"], False)
 
+    def test_version_log_and_report(self):
+        self.write_progress()
+        flow_hook.FLOW_ROOT, saved = self.cwd, flow_hook.FLOW_ROOT
+        payload = {"session_id": "cur", "cwd": str(self.cwd), "source": "startup"}
+        try:
+            for v in ("3.6", "3.6", "3.7"):  # logged once per change, not at every start
+                (self.cwd / "flow.md").write_text(f"# flow — rules (v{v}, {TODAY})\n")
+                self.run_cli(["session-start"], payload)
+            (self.cwd / "flow.md").unlink()  # unreadable: nothing logged, the hook goes on
+            self.run_cli(["session-start"], payload)
+        finally:
+            flow_hook.FLOW_ROOT = saved
+        extra = {}
+        flow_hook.load(flow_hook.cfg(), extra)
+        self.assertEqual([r["version"] for r in extra["version"]], ["3.6", "3.7"])
+        log = [{"version": "1.0", "ts": "2026-12-01T10:00:00Z", "host": "a"}, {"version": "1.1", "ts": "2026-12-02T10:00:00Z", "host": "a"},
+               {"version": "9.9", "ts": "2026-12-01T00:00:00Z", "host": "b"}]
+        at = lambda start, host="a": flow_hook.version_of({"start": start, "host": host}, log)  # noqa: E731
+        self.assertEqual(at("2026-12-02T09:59:00.000Z"), "1.0")  # started before the change: the old rules
+        self.assertEqual(at("2026-12-02T10:01:00.000Z"), "1.1")
+        self.assertIsNone(at("2026-11-30T10:00:00.000Z"))
+        self.assertEqual(at("2026-12-03T10:00:00.000Z", "b"), "9.9")  # each machine has its own log
+        self.assertEqual(flow_hook.latest_version([dict(log[0], version="1.2"), dict(log[0], version="1.3")], "a"), "1.3")  # a tie
+        flow_hook.append(flow_hook.cfg(), [{"type": "version", "version": "3.5", "ts": f"{TODAY}T08:59:59Z", "host": flow_hook.HOST}])
+        _, rep = self.run_cli(["report", "--days", "14"])
+        lines = rep.splitlines()
+        i = lines.index("### by flow version (live when the session started; before/after, not a controlled test)")
+        self.assertTrue(lines[i + 1].startswith("v3.5\tn 2\t"), lines[i + 1])
+
+    def test_candidate_filter(self):
+        c = flow_hook.cfg()
+        flow_hook.append(c, [{"type": "note", "session": s, "ts": f"{TODAY}T01:00:00", "text": t} for s, t in (
+            ("a", "lesson: applied check: slow browser test"), ("a", "slow browser test again"),
+            ("b", "friction: wrong reference path"), ("b", "review: slow browser test"))])
+        run = lambda *x: self.run_cli(["candidate", "--cwd", str(self.cwd), *x])[1].splitlines()  # noqa: E731
+        ask = lambda scope, match, cost, lines: run("--scope", scope, "--match", match, "--cost", str(cost), "--lines", str(lines))  # noqa: E731
+        out = ask("flow", "browser test", 12, 3)  # one session noted it twice, a review note does not count: seen 2
+        self.assertEqual(out[0], "candidate: propose (FLOW) · seen in 2 sessions · cost 12 calls · 3 lines")
+        self.assertEqual(len(out), 4)
+        self.assertIn("propose ·", ask("flow", "browser test", 12, 30)[0])  # large: no mark
+        self.assertIn("propose ·", ask("flow", "browser test", 2, 3)[0])  # cheap but repeated: no mark
+        self.assertIn("propose ·", ask("flow", "never seen", 10, 3)[0])  # once, but costly
+        self.assertIn("drop ·", ask("flow", "never seen", 9, 3)[0])
+        self.assertIn("propose ·", ask("repo", "never seen", 3, 3)[0])  # a repo's own fix has a lower bar
+        self.assertIn("drop ·", ask("repo", "never seen", 2, 3)[0])
+        flow_hook.append(c, [{"type": "note", "session": f"x{i}", "ts": "", "text": "other"} for i in range(8)])
+        for bad in (".", "("):  # too broad, not a regex
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc, _ = self.run_cli(["candidate", "--scope", "flow", "--match", bad, "--cost", "1", "--lines", "1", "--cwd", str(self.cwd)])
+            self.assertEqual(rc, 2, bad)
+
+    def test_changes_are_assessed(self):
+        c, day = flow_hook.cfg(), (date.today() - timedelta(days=2)).isoformat()
+        (self.projects / "prompts" / "quick_v1.md").write_text("Quick check: x\n")
+        flow_hook.append(c, [{"type": "version", "version": "1.0", "ts": f"{day}T12:00:00Z", "host": flow_hook.HOST}])
+        flow_hook.append(c, [{"type": "session", "session": f"{h}{i}", "repo": "demo", "adopted": True, "host": flow_hook.HOST,
+                              "start": f"{day}T{h}:{i:02}:00Z", "end": f"{day}T{h}:{i:02}:30Z", "tools": 40 if h == "10" else 20 + i % 2 * 10,
+                              "ctx_end": 1000, "start_ref": "" if i % 2 else "quick_v1.md"} for h in ("10", "14") for i in range(15)])
+        _, out = self.run_cli(["change", "add", "quick check", "--metric", "tools", "--used-if", "Quick check:", "--version", "1.0"])
+        self.assertEqual(out, "recorded C1\n")
+        self.run_cli(["change", "add", "other", "--metric", "done", "--version", "1.0"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.run_cli(["change", "add", "z", "--metric", "done", "--version", "8.8"])[0], 2)
+            self.assertEqual(self.run_cli(["change", "judge", "C9", "keep", "--why", "x"])[0], 2)
+        (self.folder / "prev.jsonl").unlink()
+        (self.folder / "cur.jsonl").unlink()
+        rep = self.run_cli(["report", "--days", "14"])[1].splitlines()
+        i = rep.index("## changes (open 2; judged none; before/after, not a controlled test)")
+        self.assertEqual(rep[i + 1], "JUDGE C1 v1.0: quick check\ttools 40 (n 15) → 20 (n 15)\tbetter\twith it 20 (n 8), without 30 (n 7)")
+        self.assertEqual(rep[i + 2], "C2 v1.0: other\tdone - (n 0) → - (n 0)\twait: 0/15 sessions")
+        self.run_cli(["change", "judge", "C1", "keep", "--why", "fewer calls"])
+        self.assertIn("## changes (open 1; judged keep 1;", self.run_cli(["report", "--days", "14"])[1])
+        for args, want in ((("done", .5, .7), "better"), (("reworked", .1, .3), "worse"), (("ctx", 100, 95), "same"), (("ctx", 100, 80), "better")):
+            self.assertEqual(flow_hook.moved(*args), want)
+
     def test_plan_cap_counts_the_start(self):
         units = flow_hook.parse_units("S,S,M:sub")
         self.assertEqual(flow_hook.plan_cap(units), flow_hook.CTX_START + 2 * flow_hook.SIZES["S"])

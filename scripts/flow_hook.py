@@ -15,6 +15,10 @@ CLI:
   flow_hook.py budget [--cwd DIR]          call estimate for the next handoff (an estimate, never a threshold)
   flow_hook.py note TEXT                   a workflow note, a retro lesson ("lesson: applied|skipped <dest>: ...")
                                            or an applied review change ("review: ...")
+  flow_hook.py candidate --scope flow|repo --match REGEX --cost CALLS --lines N   retro filter: propose, "propose (FLOW)"
+                                           or drop, from the earlier sessions whose notes match (ADR 0006)
+  flow_hook.py change add TEXT --metric M [--used-if REGEX] [--version V]   a change to flow, with the number it should move
+  flow_hook.py change judge ID keep|revert|merge --why TEXT                 its verdict at /flow-review
   flow_hook.py report [--days 14]          adopted repos (with REVIEW flags) and other repos (used by /flow-review)
 
 Outcome, without asking anyone. Files of a session = those its edit tools wrote plus those of the commits in its
@@ -75,6 +79,14 @@ SIZES = {"S": 60_000, "M": 120_000}  # unit context caps; L (more than M) is spl
 CTX_START = 45_000  # context already used when the first unit starts (system prompt, skills, /start reads)
 REVIEW_DAYS, REVIEW_SESSIONS = 7, 15  # "review ready": days since the last review note, new adopted sessions
 LESSON_ACCEPT_MIN = 0.30  # retro candidates applied below this share (>= OUTCOME_MIN_N candidates): flagged (ADR 0005)
+VERSION = re.compile(r"\(v(\d+(?:\.\d+)+)")  # first line of flow.md
+# Retro filter and assessment of changes (ADR 0006), tuned only by /flow-review.
+SEEN_MIN = 2  # sessions with the same problem, this one included
+COST_MIN = {"flow": 10, "repo": 3}  # tool calls lost in this session that justify a change seen only once
+MARK_LINES = 5  # "(FLOW)": seen often, costly and at most this many lines to write
+BROAD, BROAD_MIN_N = 1 / 3, 10  # a pattern matching more than this share of the notes finds nothing in particular
+SAME = 0.10  # a metric moved by less than this (points for a share, relative for a median) has not moved
+METRICS = {"done": 1, "committed": 1, "within": 1, "reworked": -1, "rules": -1, "ctx": -1, "tools": -1}  # 1: higher is better
 LESSON = re.compile(r"^lesson: (applied|skipped) (\w+): ")
 FLOW_ROOT = SELF.parent.parent
 
@@ -113,6 +125,8 @@ def load(c, extra=None):
     if extra is not None:
         extra.setdefault("outcome", {})
         extra.setdefault("plan", {})
+        extra["version"] = []
+        extra["change"] = {}
     store_file(c)
     for f in sorted(c["data"].glob("records*.jsonl")):
         for line in f.read_text(errors="replace").splitlines():
@@ -127,6 +141,10 @@ def load(c, extra=None):
                 verdicts[r["session"]] = r
             elif t == "note":
                 notes.append(r)
+            elif extra is not None and t == "version":
+                extra["version"].append(r)
+            elif extra is not None and t == "change":
+                extra["change"].setdefault(r["id"], {}).update(r)
             elif extra is not None and t in ("outcome", "plan"):
                 extra[t].setdefault(r["session"], {}).update({f: v for f, v in r.items() if f not in ("type", "session")})
     return sessions, verdicts, notes
@@ -141,18 +159,23 @@ def append(c, records):
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
-def budget_of(ref, cwd, prompts):
+def prompt_text(ref, cwd, prompts):
+    """The start prompt's text, or None (no prompt file, or no longer on this machine)."""
     if not ref:
         return None
     p = Path(ref).expanduser()
     for cand in (p, Path(cwd or ".") / p, prompts / p.name):
         try:
             if cand.is_file():
-                m = BUDGET.search(cand.read_text(errors="replace")[:20_000])
-                return int(m.group(1)) if m else None
+                return cand.read_text(errors="replace")[:20_000]
         except OSError:
             continue
     return None
+
+
+def budget_of(ref, cwd, prompts):
+    m = BUDGET.search(prompt_text(ref, cwd, prompts) or "")
+    return int(m.group(1)) if m else None
 
 
 def repo_id(cwd):
@@ -175,6 +198,29 @@ def repo_id(cwd):
 
 def key_of(s):
     return s.get("repo_id") or s.get("repo") or "?"
+
+
+def latest_version(log, host, until=float("inf")):
+    """The last version logged on a machine up to a time; of two in the same second, the one written later."""
+    before = [r for r in log if r.get("host") == host and ts_of(r["ts"]) <= until]
+    return sorted(before, key=lambda r: ts_of(r["ts"]))[-1]["version"] if before else None
+
+
+def log_version(c, log):
+    """Append a version record when flow.md's version differs from the last one logged on this machine."""
+    try:
+        with (FLOW_ROOT / "flow.md").open() as fh:
+            m = VERSION.search(fh.readline())
+    except OSError:
+        return
+    if m and m.group(1) != latest_version(log, HOST):
+        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        append(c, [{"type": "version", "version": m.group(1), "ts": now, "host": HOST}])
+
+
+def version_of(s, log):
+    """The flow version live on the session's machine when it started (it read those rules), or None."""
+    return latest_version(log, s.get("host"), ts_of(s["start"])) if s.get("start") else None
 
 
 def subagents_of(path):
@@ -370,6 +416,7 @@ def hook_session_start(c, payload):
     ingest(c, skip=sid)
     extra = {}
     sessions, verdicts, notes = load(c, extra)
+    log_version(c, extra["version"])
     settle_outcomes(c, cwd, sessions, extra["outcome"])
     rid = repo_id(cwd)
     repo = rid or measure.repo_of(cwd, c["projects"])
@@ -566,6 +613,97 @@ def retro_due(s, verdict=None, plan=None):
     return why
 
 
+def candidate(c, cwd, scope, match, cost, lines):
+    """The retro filter: how many earlier sessions noted the same problem, what it cost now, how small the fix is."""
+    pat, cur = re.compile(match, re.I), session_id(c, "latest", cwd)
+    notes = [n for n in load(c)[2] if not (n.get("text") or "").startswith(("review:", "prompt:")) and n.get("session") != cur]
+    hits = [n for n in notes if pat.search(n.get("text") or "")]
+    if len(notes) >= BROAD_MIN_N and len(hits) > BROAD * len(notes):
+        raise ValueError(f"pattern matches {len(hits)} of {len(notes)} notes: name the problem more narrowly")
+    seen = 1 + len({n.get("session") or n.get("ts") for n in hits})
+    if seen < SEEN_MIN and cost < COST_MIN[scope]:
+        word = "drop"
+    else:
+        word = "propose (FLOW)" if seen >= SEEN_MIN and cost >= COST_MIN["flow"] and lines <= MARK_LINES else "propose"
+    out = [f"candidate: {word} · seen in {seen} session{'s' if seen > 1 else ''} · cost {cost} calls · {lines} lines"]
+    if hits:
+        out.append("same problem? If not, narrow --match and run again:")
+        out += [f"- {(n.get('ts') or '')[:10]} {n['text'][:160]}" for n in hits[-6:]]
+    return "\n".join(out)
+
+
+def metric_of(name, ss, verdicts, extra, ruled):
+    """(value, sessions where it is known) of a change's metric over some sessions."""
+    if name in ("ctx", "tools"):
+        xs = [s["ctx_end" if name == "ctx" else "tools"] for s in ss]
+        return (statistics.median(xs) if xs else None), len(xs)
+    if name == "done":
+        xs = [verdicts[s["session"]]["verdict"] == "yes" for s in ss if s["session"] in verdicts]
+    elif name == "within":
+        plans = [(s, extra["plan"].get(s["session"], {}).get("units")) for s in ss]
+        xs = [s["ctx_end"] <= plan_cap(u) for s, u in plans if u]
+    elif name == "rules":
+        xs = [s["session"] in ruled for s in ss]
+    else:
+        xs = known(ss, extra, name)
+    return (sum(xs) / len(xs) if xs else None), len(xs)
+
+
+def moved(name, old, new):
+    """better, same or worse, by the metric's own direction."""
+    gap = new - old if name not in ("ctx", "tools") else (new - old) / (old or 1)
+    return "same" if abs(gap) < SAME else "better" if gap * METRICS[name] > 0 else "worse"
+
+
+def changes_lines(c, sessions, verdicts, extra, notes):
+    """Each open change on the number it should move: the sessions before it, those after it and, when only some
+    prompts use it, with and without it among those after."""
+    ruled = {n.get("session") for n in notes if (n.get("text") or "").startswith("lesson: applied rule")}
+    ss = sorted((s for s in sessions.values() if s.get("adopted") and s.get("ctx_end") and s.get("start")),
+                key=lambda s: ts_of(s["start"]))
+    out, judged = [], collections.Counter(ch["verdict"] for ch in extra["change"].values() if ch.get("verdict"))
+    for cid, ch in extra["change"].items():
+        if ch.get("verdict"):
+            continue
+        m, start = ch["metric"], ts_of(ch["ts"])
+        show = lambda v, m=m: "-" if v is None else k(v) if m == "ctx" else f"{v:.0f}" if m == "tools" else f"{v:.0%}"  # noqa: E731
+        after = [s for s in ss if ts_of(s["start"]) >= start]
+        before = [s for s in ss if ts_of(s["start"]) < start][-max(REVIEW_SESSIONS, len(after)):]
+        (old, n_old), (new, n_new) = (metric_of(m, x, verdicts, extra, ruled) for x in (before, after))
+        ready = n_new >= REVIEW_SESSIONS and n_old >= REVIEW_SESSIONS
+        line = (f"{'JUDGE ' if ready else ''}{cid} v{ch.get('version')}: {ch['text']}\t{m} {show(old)} (n {n_old}) → "
+                f"{show(new)} (n {n_new})\t{moved(m, old, new) if ready else f'wait: {n_new}/{REVIEW_SESSIONS} sessions'}")
+        if ch.get("used_if"):
+            pat = re.compile(ch["used_if"], re.I)
+            use = [s for s in after if pat.search(prompt_text(s.get("start_ref"), c["projects"] / (s.get("repo") or ""),
+                                                              c["prompts"]) or "")]
+            rest = [s for s in after if s not in use]
+            (a, n_a), (b, n_b) = (metric_of(m, x, verdicts, extra, ruled) for x in (use, rest))
+            line += f"\twith it {show(a)} (n {n_a}), without {show(b)} (n {n_b})"
+        out.append(line)
+    return [f"## changes (open {len(out)}; judged {', '.join(f'{v} {n}' for v, n in judged.items()) or 'none'}; "
+            "before/after, not a controlled test)"] + out
+
+
+def add_change(c, text, metric, used_if, version):
+    """Record a change to flow under the version that carries it; returns its id."""
+    re.compile(used_if or "")
+    extra = {}
+    load(c, extra)
+    log_version(c, extra["version"])
+    load(c, extra)
+    ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if version:
+        found = [r["ts"] for r in extra["version"] if r["version"] == version and r.get("host") == HOST]
+        if not found:
+            raise ValueError(f"version {version} is not in this machine's log")
+        ts = found[0]
+    cid = f"C{max((int(i[1:]) for i in extra['change']), default=0) + 1}"
+    append(c, [{"type": "change", "id": cid, "text": text, "metric": metric, "used_if": used_if, "ts": ts, "host": HOST,
+                "version": version or latest_version(extra["version"], HOST)}])
+    return cid
+
+
 def retro_text(why):
     return f"retro: due ({', '.join(why)})" if why else "retro: skip"
 
@@ -619,6 +757,12 @@ def report(c, days):
         out += [group_line(r, v, verdicts, extra, c["limit"], flag)
                 for r, v in sorted(by_repo.items(), key=lambda kv: -len(kv[1]))]
         if flag:
+            by_version = collections.defaultdict(list)
+            for s in group:
+                by_version[".".join((version_of(s, extra["version"]) or "").split(".")[:2])].append(s)  # 3.7.1 with 3.7
+            out.append("### by flow version (live when the session started; before/after, not a controlled test)")
+            out += [group_line(f"v{v}" if v else "unknown", x, verdicts, extra, c["limit"], flag=False)
+                    for v, x in sorted(by_version.items(), key=lambda kv: [int(n) for n in (kv[0] or "0").split(".")])]
             out.append("### by start prompt (version suffix dropped)")
             out += [group_line(p, v, verdicts, extra, c["limit"])
                     for p, v in sorted(by_prompt.items(), key=lambda kv: -len(kv[1]))]
@@ -627,6 +771,7 @@ def report(c, days):
         out.append(group_line(title.upper(), group, verdicts, extra, c["limit"], flag))
     recent = [n for n in notes if (n.get("ts") or "")[:10] >= since]
     out += lessons_lines(ss, verdicts, extra, recent)
+    out += changes_lines(c, sessions, verdicts, extra, notes)
     out.append(f"## notes ({len(recent)})")
     out += [f"- {n['ts'][:10]} {n.get('repo') or ''}: {n['text']}" for n in recent[-20:]]
     return "\n".join(out)
@@ -723,6 +868,22 @@ def main(argv=None):
     p = sub.add_parser("note")
     p.add_argument("text")
     p.add_argument("--cwd", default=os.getcwd())
+    p = sub.add_parser("candidate")
+    p.add_argument("--scope", choices=tuple(COST_MIN), required=True, help="flow: a file every repo uses; repo: this repo only")
+    p.add_argument("--match", required=True, help="regex that names the problem in earlier notes")
+    p.add_argument("--cost", type=int, required=True, help="tool calls it cost in this session")
+    p.add_argument("--lines", type=int, required=True, help="lines the change needs")
+    p.add_argument("--cwd", default=os.getcwd())
+    p = sub.add_parser("change").add_subparsers(dest="do", required=True)
+    q = p.add_parser("add")
+    q.add_argument("text")
+    q.add_argument("--metric", choices=tuple(METRICS), required=True)
+    q.add_argument("--used-if", default="", help="regex on the start prompt: which sessions use the change")
+    q.add_argument("--version", default="", help="the logged version that carries it (default: the current one)")
+    q = p.add_parser("judge")
+    q.add_argument("id")
+    q.add_argument("verdict", choices=("keep", "revert", "merge"))
+    q.add_argument("--why", required=True)
     p = sub.add_parser("budget")
     p.add_argument("--cwd", default=os.getcwd())
     p = sub.add_parser("report")
@@ -769,6 +930,22 @@ def main(argv=None):
         append(c, [{"type": "note", "text": a.text, "ts": ts, "host": HOST, "session": session_id(c, "latest", a.cwd),
                     "repo": repo_id(a.cwd) or measure.repo_of(a.cwd, c["projects"])}])
         print("noted")
+    elif a.cmd in ("candidate", "change"):
+        try:
+            if a.cmd == "candidate":
+                print(candidate(c, a.cwd, a.scope, a.match, a.cost, a.lines))
+            elif a.do == "add":
+                print(f"recorded {add_change(c, a.text, a.metric, a.used_if, a.version)}")
+            else:
+                extra = {}
+                load(c, extra)
+                if a.id not in extra["change"]:
+                    raise ValueError(f"no change {a.id}")
+                append(c, [{"type": "change", "id": a.id, "verdict": a.verdict, "why": a.why, "judged": ts}])
+                print(f"{a.id}: {a.verdict}")
+        except (ValueError, re.error) as e:
+            print(f"{a.cmd}: {e}", file=sys.stderr)
+            return 2
     elif a.cmd == "budget":
         print(budget_line(c, a.cwd))
     elif a.cmd == "report":

@@ -2,7 +2,7 @@
   "schema": 1,
   "title": "flow",
   "kind": "tool",
-  "phase": "v3.6 trial: field review done, outcomes settled in every local repo, unit caps count the start, quick check in prompts, laptop only",
+  "phase": "v3.7 trial: retro filtered by a script, versions logged, each change to flow recorded with a metric and judged at the review, laptop only",
   "updated": "2026-12-25",
   "milestones": [
     {
@@ -31,6 +31,11 @@
       "weight": 1
     },
     {
+      "name": "v3.7: versions, selective retro and assessment of each change",
+      "status": "done",
+      "weight": 1
+    },
+    {
       "name": "Review against the ADR 0004 thresholds, when the start hook says review ready",
       "status": "active",
       "weight": 1
@@ -53,8 +58,8 @@
   ],
   "next": [
     "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)",
-    "Measure v3.6 in normal work in the adopted repos (units at /start and /end, quick check in build prompts) until review ready",
-    "Next review: judge the unit caps and the quick check on sessions planned after 2026-12-25 only; decide whether the 150k warning should follow the plan (three S units may reach 225k)",
+    "Measure v3.7 in normal work in the adopted repos until review ready; the retro filter thresholds are first guesses",
+    "Next review: judge changes C1-C3 (keep, revert, merge), merge or remove one overlapping rule, decide whether the 150k warning should follow the plan (three S units may reach 225k)",
     "If retros trigger on false correction requests: narrow the correction pattern in /flow-review, not in a session"
   ],
   "handoff": {
