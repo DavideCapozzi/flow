@@ -300,16 +300,17 @@ class FlowHookTest(unittest.TestCase):
         self.assertIn("by destination check 1/1, note 0/1, pointer 0/1, rule 0/1\t[applied 25% < 30%]", line)
 
     def test_committed_and_reworked_at_start(self):
+        day = (date.today() - timedelta(days=1)).isoformat()  # the next session is over, its commit window open
         self.git("init", "-q")
         (self.cwd / "a.py").write_text("x\n")
         self.git("add", "a.py")
-        self.git("commit", "-qm", "a", when=f"{TODAY}T11:00:00Z")  # after "work" (09:00), within 48 h
+        self.git("commit", "-qm", "a", when=f"{day}T11:00:00Z")  # after "work" (09:00), within 48 h
         for f in ("prev", "cur"):
             (self.folder / f"{f}.jsonl").unlink()
         cwd = str(self.cwd)
-        (self.folder / "work.jsonl").write_text("\n".join(map(json.dumps, rows(TODAY, cwd, [9000], 2, edits=["a.py"]))))
+        (self.folder / "work.jsonl").write_text("\n".join(map(json.dumps, rows(day, cwd, [9000], 2, edits=["a.py"]))))
         (self.folder / "redo.jsonl").write_text("\n".join(map(json.dumps, rows(
-            TODAY, cwd, [9000], 1, first="the plot is wrong, fix it", edits=["a.py"], hour="12"))))
+            day, cwd, [9000], 1, first="the plot is wrong, fix it", edits=["a.py"], hour="12"))))
         _, out = self.run_cli(["session-start"], {"session_id": "cur", "cwd": cwd, "source": "startup"})
         extra = {}
         flow_hook.load(flow_hook.cfg(), extra)
@@ -322,6 +323,47 @@ class FlowHookTest(unittest.TestCase):
         self.assertNotIn("committed", extra["outcome"].get("redo", {}))  # no commit yet, window open: pending
         _, rep = self.run_cli(["report", "--days", "14"])
         self.assertIn("\tcommitted 1/1\treworked 1/1", rep)
+
+    def test_report_settles_and_ignores_old_rule(self):
+        day = (date.today() - timedelta(days=3)).isoformat()
+        self.git("init", "-q")
+        (self.cwd / "a.py").write_text("x\n")
+        self.git("add", "a.py")
+        self.git("commit", "-qm", "a", when=f"{day}T09:30:00Z")
+        self.write_progress()
+        for f in ("prev", "cur"):
+            (self.folder / f"{f}.jsonl").unlink()
+        cwd = str(self.cwd)
+        (self.folder / "work.jsonl").write_text("\n".join(map(json.dumps, rows(day, cwd, [9000], 2, edits=["a.py"]))))
+        (self.folder / "redo.jsonl").write_text("\n".join(map(json.dumps, rows(
+            day, cwd, [9000], 1, first="the plot is wrong, fix it", edits=["a.py"], hour="12"))))
+        gone = str(self.projects / "gone")  # adopted, but its folder is not on this machine: cannot be settled again
+        c = flow_hook.cfg()
+        flow_hook.append(c, [
+            {"type": "session", "session": "away", "repo": "gone", "cwd": gone, "adopted": True, "tools": 1, "ctx_end": 9000,
+             "start": f"{day}T09:00:00Z", "end": f"{day}T10:00:00Z"},
+            {"type": "outcome", "session": "away", "committed": False, "reworked": False},
+            {"type": "outcome", "session": "work", "committed": False, "reworked": False}])  # both by rule 1
+        _, rep = self.run_cli(["report", "--days", "14"])
+        line = {x.split("\t")[0]: x for x in rep.splitlines()}
+        self.assertIn("\tcommitted 1/2\treworked 1/1", line["demo"])
+        self.assertIn("\tcommitted 0/0\treworked 0/0", line["gone"])
+        self.assertIn("outcomes by an older rule, counted as unknown: 1 session (gone 1)", rep)
+
+    def test_reworked_waits_for_a_live_next_session(self):
+        now = flow_hook.time.time()
+        iso = lambda t: flow_hook.dt.datetime.fromtimestamp(t, flow_hook.dt.timezone.utc).isoformat()  # noqa: E731
+        work = {"start": iso(now - 7200), "end": iso(now - 5400), "files": ["a.py"]}
+        nxt = {"start": iso(now - 3000), "end": iso(now - 60), "files": ["a.py"], "fix_ask": False}
+        self.assertEqual(flow_hook.outcome_of(work, nxt, [], now)["reworked"], "pending")
+        nxt["end"] = iso(now - 2 * 3600)
+        self.assertIs(flow_hook.outcome_of(work, nxt, [], now)["reworked"], False)
+
+    def test_plan_cap_counts_the_start(self):
+        units = flow_hook.parse_units("S,S,M:sub")
+        self.assertEqual(flow_hook.plan_cap(units), flow_hook.CTX_START + 2 * flow_hook.SIZES["S"])
+        self.assertEqual(flow_hook.plan_cap(flow_hook.parse_units("M:sub")), flow_hook.CTX_START + flow_hook.SIZES["S"])
+        self.assertLess(flow_hook.plan_cap(flow_hook.parse_units("S,S,S")), flow_hook.cfg()["limit"])
 
     def test_plan_and_subagents(self):
         sub = self.folder / "prev" / "subagents"
@@ -338,7 +380,7 @@ class FlowHookTest(unittest.TestCase):
         self.run_cli(["plan", "latest", "--done", "1", "--cwd", str(self.cwd)])
         _, rep = self.run_cli(["report", "--days", "14"])
         line = next(x for x in rep.splitlines() if x.startswith("planned sessions"))
-        self.assertIn("units done 1/2\tdelegated units 1\tctx end within plan 0/1", line)  # 270k > S cap 50k
+        self.assertIn("units done 1/2\tdelegated units 1\tctx end within plan 0/1", line)  # 270k > start + S cap
         self.assertIn("subagents 1 in 1 sessions\tsubagent tokens med per session 2k\tmodels haiku-5-5:1", line)
         self.assertIn("\tcommitted with/without subagents 0/0 vs 0/0", line)
 

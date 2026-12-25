@@ -1,4 +1,4 @@
-# flow — rules for Claude Code sessions (v3.5, 2026-12-25)
+# flow — rules for Claude Code sessions (v3.6, 2026-12-25)
 
 Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The user's global
 `~/.claude/CLAUDE.md` and the repo's `CLAUDE.md` win where they are stricter. Work-type modules:
@@ -20,11 +20,13 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
   `decision` issues (answers from the dashboard) → apply them first. Push before switching machine.
 - **Start** (`/start`): pre-flight, read only the prompt or the `progress.json` handoff, state goal,
   done-when, units, call estimate in ≤ 6 lines; wait for the OK; record the units (`flow_hook.py plan`).
-- **Units, sized by context.** S < 50k, M < 120k; L is split before starting (the plan command refuses it). When the goal changes mid-session, re-run `plan` with new units (code apart from tests/docs) and restate the budget before coding.
+  Work split over several sessions: the done-when covers the units taken now; the release condition stays in the handoff.
+- **Units, sized by context.** S < 60k, M < 120k, on top of ~45k already used at the start; L is split before starting (the plan command refuses it). When the goal changes mid-session, re-run `plan` with new units (code apart from tests/docs) and restate the budget before coding.
   Executor by fixed rule: wide, independent reads or searches → a subagent (Haiku; Sonnet when it must
-  judge); decisions, synthesis, writing and coupled code → the main session. Main units over 150k in
+  judge); decisions, synthesis, writing and coupled code → the main session. Main units over 180k in
   total → take the first ones, hand off the rest. Caps and rule change only through `/flow-review`.
-- **Every prompt** names a runnable done-when (`templates/prompt.md`). The call budget from
+- **Every prompt** names a runnable done-when (`templates/prompt.md`) and, for a build, a quick check: the quick one runs
+  between changes, the done-when once after the last change. The call budget from
   `flow_hook.py budget` is an estimate for planning, not a threshold.
 - **Context.** At `FLOW_CTX_SOFT` (150k) the hook says: close the current step, start no new unit,
   prepare `/end`. At `FLOW_CTX_LIMIT` (250k): finish the step, `/end`, new session.
@@ -82,6 +84,9 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - What a paper found: re-read the source (full text or abstract) before repeating a claim from notes or memory to the user or in outgoing text.
 
 ## Changelog
+- v3.6 (2026-12-25, review): the report settles outcomes in every adopted repo on the machine and counts those of an older
+  rule as unknown; unit caps count the ~45k of the start, S 60k, main units up to 180k; `Quick check:` in the prompt.
+- 2026-12-25: with work split over several sessions, the done-when at start covers only the units taken (retro).
 - v3.5 (2026-12-25): a session's files come from git too (most sessions write through Bash), so `committed` and `reworked`
   are known for most sessions; the prompt read through the `/start` handoff is recorded; warning above 3 subagents.
 - 2026-12-24: `/end` gives one git command (add with explicit paths, commit, push) instead of the bare message, still

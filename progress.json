@@ -2,7 +2,7 @@
   "schema": 1,
   "title": "flow",
   "kind": "tool",
-  "phase": "v3.5 trial: outcome signals corrected (files from git, prompt from handoff), replay bench closed without a proven change, laptop only",
+  "phase": "v3.6 trial: field review done, outcomes settled in every local repo, unit caps count the start, quick check in prompts, laptop only",
   "updated": "2026-12-25",
   "milestones": [
     {
@@ -52,19 +52,20 @@
     }
   ],
   "next": [
-    "Field review of flow with the corrected outcome signals: run /flow-review on the adopted section, sizing, delegation and lessons lines, and choose at most 3 changes",
     "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)",
-    "Measure v3.5 in normal work in the adopted repos (units at /start and /end, retro when due) until review ready",
+    "Measure v3.6 in normal work in the adopted repos (units at /start and /end, quick check in build prompts) until review ready",
+    "Next review: judge the unit caps and the quick check on sessions planned after 2026-12-25 only; decide whether the 150k warning should follow the plan (three S units may reach 225k)",
     "If retros trigger on false correction requests: narrow the correction pattern in /flow-review, not in a session"
   ],
   "handoff": {
-    "goal": "Field review of flow with the corrected outcome signals: run /flow-review on the adopted section, sizing, delegation and lessons lines, and choose at most 3 changes",
-    "done_when": "python3 scripts/flow_hook.py report --days 14 has been read and its flags discussed; each change the user chose is applied with one 'review:' note, or one 'review:' note says that no change was chosen; all tests in tests/ exit 0; progress check passes",
-    "budget": 40,
+    "goal": "Adopt the next active private repo in flow, one repo in one session started inside that repo; the user names the repo",
+    "done_when": "in the adopted repo python3 $FLOW_HOME/scripts/progress.py check progress.json exits 0, and python3 $FLOW_HOME/scripts/flow_hook.py report --days 14 lists the repo under adopted once its session is measured",
+    "budget": 45,
     "read": [
+      "~/projects/prompts/flow_adopt_v1.1.md (written for v3.1: flow.md wins where they differ)",
       "flow.md"
     ],
-    "skip": "_agent/bench (closed), transcripts, flow_hook.py in full; a commit made after the next session starts may count for that session"
+    "skip": "the 2026-12-25 review (closed, three review notes logged), _agent/bench (closed), transcripts; the repo that is ahead on the workstation is not adopted from the laptop"
   },
   "decisions": [
     {

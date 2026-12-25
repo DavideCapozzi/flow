@@ -20,7 +20,8 @@ H="$FLOW_HOME/scripts/flow_hook.py".
 3. Classify the next session and pick techniques for it, not a fixed template:
    - decision: explicit criteria with priority, equivalence margins ("below X is a tie"), options with
      trade-offs, the user decides at named checkpoints (AskUserQuestion, ≥ 2 options, recommended first);
-   - build: ordered steps, each with its check; test first; stop rules;
+   - build: ordered steps, test first, stop rules; a runnable `Quick check:` (tests of the files touched + one real
+     run, < 3 min; a change that can alter results adds the case it could break) between steps, the done-when once at the end;
    - exploration: hypotheses, cheapest probe first, which result changes which decision, stop rule;
    - review: checklist, severity, evidence per finding.
    Always: XML-tagged sections; the why next to each constraint; facts with their source; read/skip lists;

@@ -64,13 +64,15 @@ NET_TIMEOUT = 2.0  # seconds for fetch + gh together; the whole start hook must 
 YES_MIN = 0.70  # a prompt or repo below this done rate (>= 2 verdicts) is flagged for review
 # Fixed values, tuned only by /flow-review (ADR 0004), never by the agent in a session.
 COMMIT_WINDOW_H = 48  # a commit this long after the session's end still counts as its outcome
+LIVE_H = 1  # a next session with activity this recent may still be running: its first prompts are not final
 OUTCOME_RULE = 2  # outcomes settled by an older rule are settled again (rule 1: edit tools only, 2: files from git too)
 STATE_FILES = {"progress.json"}  # changes at every session: sharing it is not rework
 SUB_MAX = 3  # subagents per session (flow.md §3); above it hook_prompt warns
 COMMITTED_MIN = 0.50  # adopted repo or prompt flagged below this commit rate ...
 REWORKED_MAX = 0.25  # ... or above this rework rate,
 OUTCOME_MIN_N = 4  # with at least this many sessions where the value is known
-SIZES = {"S": 50_000, "M": 120_000}  # unit context caps; L (more than M) is split before the session starts
+SIZES = {"S": 60_000, "M": 120_000}  # unit context caps; L (more than M) is split before the session starts
+CTX_START = 45_000  # context already used when the first unit starts (system prompt, skills, /start reads)
 REVIEW_DAYS, REVIEW_SESSIONS = 7, 15  # "review ready": days since the last review note, new adopted sessions
 LESSON_ACCEPT_MIN = 0.30  # retro candidates applied below this share (>= OUTCOME_MIN_N candidates): flagged (ADR 0005)
 LESSON = re.compile(r"^lesson: (applied|skipped) (\w+): ")
@@ -306,7 +308,9 @@ def outcome_of(s, nxt, commits, now, after=None):
     theirs = set(nxt.get("files") or []).union(*own_commits(nxt, after, commits)) - STATE_FILES
     fix = nxt.get("fix_ask")  # True, False, or None when its first prompts cannot tell
     still_open = after is None and nxt.get("end") and now < ts_of(nxt["end"]) + COMMIT_WINDOW_H * 3600
-    if fix is False or mine & theirs:
+    if nxt.get("end") and now < ts_of(nxt["end"]) + LIVE_H * 3600:
+        reworked = "pending"
+    elif fix is False or mine & theirs:
         reworked = fix
     elif commits is None or still_open:
         reworked = "pending"  # the next session's files may still arrive with its commit
@@ -338,6 +342,12 @@ def settle_outcomes(c, cwd, sessions, outcomes, days=14):
             new.append({"type": "outcome", "session": sid, **settled})
     append(c, new)
     return len(new)
+
+
+def settle_local(c, sessions, outcomes, days):
+    """Settle every adopted repo found on this machine, not only the one a session starts in."""
+    for f in sorted(c["projects"].glob("*/progress.json")):
+        settle_outcomes(c, f.parent, sessions, outcomes, days)
 
 
 def review_line(sessions, notes, now=None):
@@ -476,9 +486,14 @@ def med(xs):
     return int(statistics.median(xs)) if xs else 0
 
 
+def stale_outcome(o):
+    return bool(o) and o.get("rule") != OUTCOME_RULE
+
+
 def known(ss, extra, field):
-    return [extra["outcome"][s["session"]][field] for s in ss
-            if extra["outcome"].get(s["session"], {}).get(field) is not None]
+    """The settled values of a field; one settled by an older rule is unknown, never counted."""
+    found = [extra["outcome"].get(s["session"]) or {} for s in ss]
+    return [o[field] for o in found if o.get(field) is not None and not stale_outcome(o)]
 
 
 def group_line(name, ss, verdicts, extra, limit, flag=True):
@@ -508,8 +523,8 @@ def group_line(name, ss, verdicts, extra, limit, flag=True):
 
 
 def plan_cap(units):
-    """Context the plan allows the main session: its own units' caps (a subagent unit costs only its summary)."""
-    return sum(SIZES[u["size"]] for u in units if u.get("exec") != "sub") or SIZES["S"]
+    """Context the plan allows the main session: the start plus its own units' caps (a subagent unit costs only its summary)."""
+    return CTX_START + (sum(SIZES[u["size"]] for u in units if u.get("exec") != "sub") or SIZES["S"])
 
 
 def sizing_lines(ss, extra):
@@ -527,7 +542,7 @@ def sizing_lines(ss, extra):
     models = collections.Counter()
     for s in subs:
         models.update(s.get("sub_models") or {})
-    return [f"### sizing and delegation (units: {', '.join(f'{z} < {k(v)}' for z, v in SIZES.items())}, L split first)",
+    return [f"### sizing and delegation (units: {', '.join(f'{z} < {k(v)}' for z, v in SIZES.items())}, start {k(CTX_START)}, L split first)",
             f"planned sessions {len(planned)}/{len(ss)}\tunits done {done}/{len(units)}"
             f"\tdelegated units {sum(u.get('exec') == 'sub' for u in units)}"
             f"\tctx end within plan {within}/{len(planned)}"
@@ -577,6 +592,7 @@ def report(c, days):
     ingest(c)
     extra = {}
     sessions, verdicts, notes = load(c, extra)
+    settle_local(c, sessions, extra["outcome"], days)
     since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
     ss = [s for s in sessions.values() if s.get("ctx_end") and (s.get("end") or "")[:10] >= since]
     if not ss:
@@ -586,6 +602,10 @@ def report(c, days):
     out = [f"# flow report, last {days} days, {len(ss)} sessions "
            f"({', '.join(f'{h} {n}' for h, n in hosts.most_common())}), context limit {k(c['limit'])}, "
            f"from _agent/prompts {sum('_agent/prompts/' in (s.get('start_ref') or '') for s in ss)}"]
+    stale = collections.Counter(key_of(s) for s in adopted if stale_outcome(extra["outcome"].get(s["session"])))
+    if stale:
+        out.append(f"outcomes by an older rule, counted as unknown: {sum(stale.values())} "
+                   f"session{'s' if sum(stale.values()) > 1 else ''} ({', '.join(f'{r} {n}' for r, n in stale.most_common())})")
     for title, group, flag in (("adopted", adopted, True), ("other", [s for s in ss if not s.get("adopted")], False)):
         out.append(f"## {title} ({len(group)} sessions; {'REVIEW flags' if flag else 'no flags: not in the loop'})")
         if not group:

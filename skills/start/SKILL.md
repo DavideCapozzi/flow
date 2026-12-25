@@ -18,11 +18,11 @@ disable-model-invocation: true
 4. A repo start skill in `.claude/skills/` (e.g. `session-start`) adds repo checks: read it by path and run it
    yourself, never ask the user to type it; its
    state files yield to `progress.json` once the repo has one.
-5. Units: split the goal into ordered units, each with a context size by fixed caps: S < 50k, M < 120k;
+5. Units: split the goal into ordered units, each with a context size by fixed caps: S < 60k, M < 120k;
    larger is L → split it (the plan command refuses L). Executor by fixed rule, never by taste:
    wide reads or searches whose parts are independent → `sub` (Haiku, Sonnet when it must judge; brief
    with purpose, facts, ≤ 15 calls, return format); decisions, synthesis, writing, coupled code → main.
-   Main units summing over 150k → the session takes only the first units; the rest go to the handoff.
+   Main units summing over 180k → the session takes only the first units; the rest go to the handoff.
 6. Report in ≤ 6 lines, in the user's language: goal, done-when (a runnable check), units
    (e.g. `S read, M:sub survey, M code`), call estimate (handoff budget, or
    `python3 "$FLOW_HOME/scripts/flow_hook.py" budget`), decision at stake. Missing done-when → propose one.

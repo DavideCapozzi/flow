@@ -3,6 +3,8 @@
 
 Goal: <what changes in the repo when this session succeeds>
 Done when: <a runnable check: test command, `ls` of an artifact, `grep -c` with the expected count>
+Quick check: <build only: a runnable command under 3 min, tests of the files touched + one real run compared with the
+  previous result; a change that can alter results adds the case it could break>. It runs between changes; Done when runs once, after the last one
 Units: <S|M[:sub], in order; L is split first> · call estimate <N> (from flow_hook.py budget)
   (building a measure, benchmark or judge: the first unit tries it on 1-2 cases and shows that it tells a poor result from a good one, with what was known at the time, and counts how many valid items exist in all; only then build the full suite)
   (making something faster: bringing in gains already proven and looking for new ones are two units; each round of build and measure counts)

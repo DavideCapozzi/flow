@@ -23,7 +23,8 @@ A 14-day report (69 sessions) showed:
 3. **Adopted vs other.** A session is adopted when its repo had `progress.json` at ingest. Review
    flags apply only to adopted repos and prompts; other repos are reported as context.
 4. **Budget is an estimate.** It stays in the handoff for planning and leaves every threshold.
-5. **Units sized by context**: S < 50k, M < 120k, L split before starting. **Executor by fixed rule**:
+5. **Units sized by context**: S < 60k (50k until the 2026-12-25 review), M < 120k, plus
+   ~45k already used at the start; L split before starting. **Executor by fixed rule**:
    wide, independent reads or searches → subagent (Haiku, Sonnet when it must judge); decisions,
    synthesis, writing, coupled code → main session. `/start` records the plan, `/end` the units done.
 6. **Two context levels**: 150k (close the step, start no unit, prepare `/end`) and 250k (stop).
