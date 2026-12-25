@@ -209,8 +209,45 @@ class FlowHookTest(unittest.TestCase):
         self.assertEqual(o, {"committed": "pending", "reworked": True})  # window still open
         o = flow_hook.outcome_of(s, {"files": ["a.py"], "fix_ask": None}, None, end + 99 * hour)
         self.assertEqual(o, {"committed": "pending", "reworked": None})  # git failed; undecidable is null
-        self.assertEqual(flow_hook.outcome_of({**s, "files": []}, None, [], end),
-                         {"committed": None, "reworked": None})
+        bash = {**s, "files": []}  # wrote only through Bash: no edited files known
+        self.assertEqual(flow_hook.outcome_of(bash, None, [], end), {"committed": "pending", "reworked": "pending"})
+        far = end + 99 * hour
+        n = {"files": [], "start": "2026-01-01T12:00:00Z", "end": "2026-01-01T13:00:00Z", "fix_ask": True}
+        self.assertEqual(flow_hook.outcome_of(bash, n, [], far), {"committed": None, "reworked": None})
+        mine, theirs = (end + hour, {"a.py", "progress.json"}), (end + 4 * hour, {"a.py"})
+        self.assertEqual(flow_hook.outcome_of(bash, n, [mine, theirs], far), {"committed": True, "reworked": True})
+        only_state = (end + 4 * hour, {"c.py", "progress.json"})  # the shared state file is not rework
+        self.assertEqual(flow_hook.outcome_of(bash, n, [mine, only_state], far), {"committed": True, "reworked": False})
+        self.assertEqual(flow_hook.outcome_of(bash, n, [mine], end + 5 * hour)["reworked"], "pending")
+        self.assertIs(flow_hook.outcome_of(bash, {**n, "fix_ask": False}, [mine], end + 5 * hour)["reworked"], False)
+        self.assertIsNone(flow_hook.outcome_of(bash, n, [theirs], far)["committed"])  # that commit is the next session's
+
+    def test_handoff_ref(self):
+        def ref(first, *calls):
+            f = Path(self.tmp.name) / "ref.jsonl"
+            use = [{"type": "tool_use", "id": f"t{i}", "name": name, "input": inp} for i, (name, inp) in enumerate(calls)]
+            f.write_text("\n".join(map(json.dumps, [
+                {"type": "user", "timestamp": f"{TODAY}T09:00:00Z", "cwd": str(self.cwd), "message": {"content": first}},
+                {"type": "assistant", "timestamp": f"{TODAY}T09:01:00Z", "message": {"content": use}}])))
+            s = flow_hook.measure.parse_session(f, self.projects)
+            return s["start_ref"], s["ref_from"]
+        start, read = "<command-name>/start</command-name>", ("Bash", {"command": "cat a.json _agent/prompts/x_v2.md"})
+        self.assertEqual(ref(start, ("Bash", {"command": "ls _agent/prompts/"}), read), ("_agent/prompts/x_v2.md", "handoff"))
+        self.assertEqual(ref(start, *[("Bash", {"command": "ls"})] * 12, read), ("", ""))  # read late: not the handoff
+        self.assertEqual(ref(start, ("Write", {"file_path": "_agent/prompts/y_v1.md"})), ("", ""))  # written, not read
+        self.assertEqual(ref("add a plot", read), ("", ""))
+        self.assertEqual(ref("esegui prompts/demo_v2.md", read), ("prompts/demo_v2.md", "typed"))
+
+    def test_subagent_warning(self):
+        os.utime(self.folder / "prev.jsonl", (2e9, 2e9))
+        os.environ["FLOW_CTX_LIMIT"], os.environ["FLOW_CTX_SOFT"] = "900000", "900000"
+        self.addCleanup(os.environ.pop, "FLOW_CTX_SOFT", None)
+        sub, payload = self.folder / "prev" / "subagents", {"transcript_path": str(self.folder / "prev.jsonl")}
+        sub.mkdir(parents=True)
+        for i in range(4):
+            self.assertEqual(self.run_cli(["prompt"], payload)[1], "")  # silent with 0 to 3
+            (sub / f"agent-{i}.jsonl").write_text("{}\n")
+        self.assertIn("4 subagents in this session, above 3", self.run_cli(["prompt"], payload)[1])
 
     def test_fix_ask(self):
         cases = {("<command-name>/start</command-name>", "ok, now fix the broken test"): True,
@@ -276,7 +313,12 @@ class FlowHookTest(unittest.TestCase):
         _, out = self.run_cli(["session-start"], {"session_id": "cur", "cwd": cwd, "source": "startup"})
         extra = {}
         flow_hook.load(flow_hook.cfg(), extra)
-        self.assertEqual(extra["outcome"]["work"], {"committed": True, "reworked": True})
+        self.assertEqual(extra["outcome"]["work"], {"committed": True, "reworked": True, "rule": 2})
+        with flow_hook.store_file(flow_hook.cfg()).open("a") as fh:  # settled by the old rule: settled again
+            fh.write(json.dumps({"type": "outcome", "session": "work", "committed": None, "reworked": None, "rule": 1}) + "\n")
+        self.run_cli(["session-start"], {"session_id": "cur", "cwd": cwd, "source": "startup"})
+        flow_hook.load(flow_hook.cfg(), extra)
+        self.assertEqual(extra["outcome"]["work"], {"committed": True, "reworked": True, "rule": 2})
         self.assertNotIn("committed", extra["outcome"].get("redo", {}))  # no commit yet, window open: pending
         _, rep = self.run_cli(["report", "--days", "14"])
         self.assertIn("\tcommitted 1/1\treworked 1/1", rep)

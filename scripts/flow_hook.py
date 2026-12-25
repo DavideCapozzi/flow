@@ -6,7 +6,7 @@ Hooks (installed globally by scripts/install.sh; stdin = hook payload, stdout go
                                  this repo's earlier sessions; one-line summary of the last session here and
                                  of progress.json; in the flow repo, "review ready" when the data suffice
   flow_hook.py prompt            silent below FLOW_CTX_SOFT; above it: close the step and prepare /end;
-                                 above FLOW_CTX_LIMIT: finish the step, then /end
+                                 above FLOW_CTX_LIMIT: finish the step, then /end; above SUB_MAX subagents: no more
 CLI:
   flow_hook.py ingest [--days 60]          measure transcripts not yet in the store
   flow_hook.py now [--cwd DIR]             metrics of the newest session of DIR and whether its retro is due (/end)
@@ -17,10 +17,12 @@ CLI:
                                            or an applied review change ("review: ...")
   flow_hook.py report [--days 14]          adopted repos (with REVIEW flags) and other repos (used by /flow-review)
 
-Outcome, without asking anyone: committed = a commit on any ref touches a file the session edited, between
-its start and COMMIT_WINDOW_H after its end; reworked = the next session in the repo edits one of those files
-and one of its first free-text prompts asks for a correction. Undecidable (no edited files, first prompts only
-commands or file references) = null, never yes. A session is adopted when its repo had progress.json at ingest.
+Outcome, without asking anyone. Files of a session = those its edit tools wrote plus those of the commits in its
+own window (its start to the next session's start, at most COMMIT_WINDOW_H after its end), because most sessions
+write through Bash. committed = a commit in its own window, or one within COMMIT_WINDOW_H that touches a file it
+edited; reworked = the next session in the repo changes one of its files (progress.json apart) and one of its first
+free-text prompts asks for a correction. Undecidable (no file known, first prompts only commands or file
+references) = null, never yes. A session is adopted when its repo had progress.json at ingest.
 
 Store: $FLOW_DATA/records-<host>.jsonl, one file per machine (default ~/.local/share/flow, outside every
 repo; point FLOW_DATA at a clone of the private flow-data repo to merge machines). Never in a public repo.
@@ -62,6 +64,9 @@ NET_TIMEOUT = 2.0  # seconds for fetch + gh together; the whole start hook must 
 YES_MIN = 0.70  # a prompt or repo below this done rate (>= 2 verdicts) is flagged for review
 # Fixed values, tuned only by /flow-review (ADR 0004), never by the agent in a session.
 COMMIT_WINDOW_H = 48  # a commit this long after the session's end still counts as its outcome
+OUTCOME_RULE = 2  # outcomes settled by an older rule are settled again (rule 1: edit tools only, 2: files from git too)
+STATE_FILES = {"progress.json"}  # changes at every session: sharing it is not rework
+SUB_MAX = 3  # subagents per session (flow.md §3); above it hook_prompt warns
 COMMITTED_MIN = 0.50  # adopted repo or prompt flagged below this commit rate ...
 REWORKED_MAX = 0.25  # ... or above this rework rate,
 OUTCOME_MIN_N = 4  # with at least this many sessions where the value is known
@@ -214,8 +219,8 @@ def ingest(c, days=60, skip=None):
     for f in sorted(c["root"].glob("*/*.jsonl")):
         st = f.stat()
         old = sessions.get(f.stem, {})
-        if f.stem == skip or st.st_mtime < cutoff or (old.get("size") == st.st_size and "corrections" in old):
-            continue  # records written before v3.4 lack "corrections" (v3.3: adopted, files): measured again once
+        if f.stem == skip or st.st_mtime < cutoff or (old.get("size") == st.st_size and "ref_from" in old):
+            continue  # records written before v3.5 lack "ref_from" (v3.4: corrections): measured again once
         new.append(record_of(f, c))
     append(c, new)
     return len(new)
@@ -272,25 +277,41 @@ def git_commits(cwd, since):
     return out
 
 
-def outcome_of(s, nxt, commits, now):
+def own_commits(s, later, commits):
+    """File sets of the commits in the session's own window: its start to the next session's start, at most
+    COMMIT_WINDOW_H after its end."""
+    if not (commits and s.get("start") and s.get("end")):
+        return []
+    stop = ts_of(s["end"]) + COMMIT_WINDOW_H * 3600
+    if later and later.get("start"):
+        stop = min(stop, ts_of(later["start"]))
+    return [fs for t, fs in commits if ts_of(s["start"]) <= t <= stop]
+
+
+def outcome_of(s, nxt, commits, now, after=None):
     """{"committed", "reworked"}: True, False, None (undecidable, never counted as yes) or "pending" (may still
-    change: commit window open, git unavailable, no later session yet)."""
-    files = set(s.get("files") or [])
-    if not files:
-        return {"committed": None, "reworked": None}
-    start, end, window = ts_of(s["start"]), ts_of(s["end"]), COMMIT_WINDOW_H * 3600
-    if commits is None:
-        committed = "pending"
-    elif any(start <= t <= end + window and fs & files for t, fs in commits):
+    change: commit window open, git unavailable, no later session yet). nxt = the next session, after = the one after."""
+    edited = set(s.get("files") or [])
+    start, stop = ts_of(s["start"]), ts_of(s["end"]) + COMMIT_WINDOW_H * 3600
+    own = own_commits(s, nxt, commits)
+    if own or any(start <= t <= stop and fs & edited for t, fs in commits or []):
         committed = True
+    elif commits is None or now < stop:
+        committed = "pending"
     else:
-        committed = "pending" if now < end + window else False
+        committed = False if edited else None
     if nxt is None:
-        reworked = "pending"
-    elif not files & set(nxt.get("files") or []):
-        reworked = False
+        return {"committed": committed, "reworked": "pending"}
+    mine = edited.union(*own) - STATE_FILES
+    theirs = set(nxt.get("files") or []).union(*own_commits(nxt, after, commits)) - STATE_FILES
+    fix = nxt.get("fix_ask")  # True, False, or None when its first prompts cannot tell
+    still_open = after is None and nxt.get("end") and now < ts_of(nxt["end"]) + COMMIT_WINDOW_H * 3600
+    if fix is False or mine & theirs:
+        reworked = fix
+    elif commits is None or still_open:
+        reworked = "pending"  # the next session's files may still arrive with its commit
     else:
-        reworked = nxt.get("fix_ask")  # True, False, or None when its first prompts cannot tell
+        reworked = False if mine and theirs else None
     return {"committed": committed, "reworked": reworked}
 
 
@@ -300,18 +321,20 @@ def settle_outcomes(c, cwd, sessions, outcomes, days=14):
     since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
     mine = sorted((s for s in sessions.values() if key_of(s) == repo and s.get("ctx_end") and s.get("start")
                    and (s.get("end") or "")[:10] >= since), key=lambda s: s["start"])
-    todo = [i for i, s in enumerate(mine) if len(outcomes.get(s["session"], {}).keys() & {"committed", "reworked"}) < 2]
+    known = {sid: o if o.get("rule") == OUTCOME_RULE else {} for sid, o in outcomes.items()}
+    todo = [i for i, s in enumerate(mine) if len(known.get(s["session"], {}).keys() & {"committed", "reworked"}) < 2]
     if not todo:
         return 0
-    commits = git_commits(cwd, mine[todo[0]]["start"]) if any(mine[i].get("files") for i in todo) else []
+    commits = git_commits(cwd, mine[todo[0]]["start"])
     now, new = time.time(), []
     for i in todo:
         sid = mine[i]["session"]
-        o = outcome_of(mine[i], mine[i + 1] if i + 1 < len(mine) else None, commits, now)
-        known = outcomes.setdefault(sid, {})
-        settled = {f: v for f, v in o.items() if v != "pending" and f not in known}
+        nxt, after = (mine[i + 1:i + 3] + [None, None])[:2]
+        o = outcome_of(mine[i], nxt, commits, now, after)
+        settled = {f: v for f, v in o.items() if v != "pending" and f not in known.get(sid, {})}
         if settled:
-            known.update(settled)
+            settled["rule"] = OUTCOME_RULE
+            outcomes.setdefault(sid, {}).update(settled)
             new.append({"type": "outcome", "session": sid, **settled})
     append(c, new)
     return len(new)
@@ -434,14 +457,18 @@ def hook_prompt(c, payload):
     path = payload.get("transcript_path")
     if not path or not Path(path).is_file():
         return ""
-    ctx = tail_ctx(path)
+    ctx, out = tail_ctx(path), []
     if ctx >= c["limit"]:
-        return (f"[flow] context {k(ctx)} >= {k(c['limit'])}: finish the current step only, then tell the user "
-                "to run /end (or this repo's end skill) and continue in a new session.")
-    if ctx >= c["soft"]:
-        return (f"[flow] context {k(ctx)} >= {k(c['soft'])}: close the current step, start no new unit, "
-                "prepare /end (handoff on the next unit).")
-    return ""
+        out.append(f"[flow] context {k(ctx)} >= {k(c['limit'])}: finish the current step only, then tell the user "
+                   "to run /end (or this repo's end skill) and continue in a new session.")
+    elif ctx >= c["soft"]:
+        out.append(f"[flow] context {k(ctx)} >= {k(c['soft'])}: close the current step, start no new unit, "
+                   "prepare /end (handoff on the next unit).")
+    subs = len(list((Path(path).parent / Path(path).stem / "subagents").glob("agent-*.jsonl")))
+    if subs > SUB_MAX:
+        out.append(f"[flow] {subs} subagents in this session, above {SUB_MAX}: start no more, do the rest in the "
+                   "main session or hand it off.")
+    return "\n".join(out)
 
 
 # ---------- report ----------

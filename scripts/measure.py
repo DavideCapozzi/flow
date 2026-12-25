@@ -14,7 +14,8 @@ Per session: tool calls, user prompts, interrupts, context at the last main-chai
 start type (prompt file from --prompts-dir, other .md file, free text), main model, files edited by
 Edit/Write tools, fix_ask (one of the first free-text prompts asks for a correction; None when the first
 prompts are only commands or file references: undecidable, never counted as yes), corrections (every free-text
-prompt that asks for a correction; it feeds the retro trigger of /end).
+prompt that asks for a correction; it feeds the retro trigger of /end), ref_from (where start_ref comes from:
+"typed" by the user, "handoff" = the first prompt file read right after /start, "" = none).
 """
 
 import argparse
@@ -28,6 +29,8 @@ from pathlib import Path
 
 CMD = re.compile(r"<command-name>/?([\w:.-]+)</command-name>")
 MD_FILE = re.compile(r"[\w./~-]+\.md\b")
+PROMPT_FILE = re.compile(r"[\w./~-]*prompts/[\w.-]+\.md\b")
+HANDOFF_CALLS = 12  # after /start, the prompt named by the handoff is read within these tool calls
 CLOSE_DEFAULT = r"^/?end$|session-end|post-changes|workflow-retro|handoff|wrap"
 INTERRUPT = "[Request interrupted by user"
 EDIT_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
@@ -70,7 +73,7 @@ def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE
         "file": path.name, "repo": None, "cwd": None, "start": None, "end": None, "tools": set(), "prompts": 0,
         "interrupts": 0, "ctx_end": 0, "ctx_peak": 0, "compactions": 0, "close": "", "start_type": "", "start_ref": "",
         "models": collections.Counter(), "edited": set(), "fix_ask": None, "_free": 0,
-        "corrections": 0,
+        "corrections": 0, "ref_from": "",
     }
     for line in path.read_text(errors="replace").splitlines():
         try:
@@ -103,6 +106,11 @@ def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE
                     f = (b.get("input") or {}).get(key) if key else None
                     if isinstance(f, str) and f:
                         s["edited"].add(f)
+                    if not s["start_ref"] and re.match(r"slash:.*start$", s["start_type"]) and len(s["tools"]) <= HANDOFF_CALLS:
+                        i = b.get("input") or {}
+                        ref = PROMPT_FILE.search(str({"Read": i.get("file_path"), "Bash": i.get("command")}.get(b.get("name")) or ""))
+                        if ref:
+                            s["start_ref"], s["ref_from"] = ref.group(0), "handoff"
         elif kind == "user" and not row.get("isMeta") and not row.get("isCompactSummary"):
             content = msg.get("content")
             if is_tool_result(content):
@@ -126,7 +134,7 @@ def parse_session(path, projects_dir, prompt_names=(), close_re=re.compile(CLOSE
                     s["fix_ask"] = False  # free text without a correction request
             if not s["start_type"]:
                 ref = MD_FILE.search(text)
-                s["start_ref"] = ref.group(0) if ref else ""
+                s["start_ref"], s["ref_from"] = (ref.group(0), "typed") if ref else ("", "")
                 if any(n in text for n in prompt_names) or "prompts/" in text:
                     s["start_type"] = "prompt_file"
                 elif cmds:

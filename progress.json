@@ -2,8 +2,8 @@
   "schema": 1,
   "title": "flow",
   "kind": "tool",
-  "phase": "v3.4 trial: outcome from git, sizing, delegation and retro lessons measured, laptop only",
-  "updated": "2026-12-24",
+  "phase": "v3.5 trial: outcome signals corrected (files from git, prompt from handoff), replay bench closed without a proven change, laptop only",
+  "updated": "2026-12-25",
   "milestones": [
     {
       "name": "Measured loop live: hooks, /start, /end, /flow-review",
@@ -52,21 +52,19 @@
     }
   ],
   "next": [
-    "Measurement campaign on flow, phase 1 again: new checks that the session history made foreseeable (first on 1-2 cases), calibrate the judge, then the fix of the hook's outcome signals with a warning above 3 subagents",
+    "Field review of flow with the corrected outcome signals: run /flow-review on the adopted section, sizing, delegation and lessons lines, and choose at most 3 changes",
     "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)",
-    "Measure v3.4 in normal work in the adopted repos (units at /start and /end, retro when due) until review ready",
-    "When the start hook prints review ready: /flow-review on the adopted section, sizing, delegation and lessons lines",
+    "Measure v3.5 in normal work in the adopted repos (units at /start and /end, retro when due) until review ready",
     "If retros trigger on false correction requests: narrow the correction pattern in /flow-review, not in a session"
   ],
   "handoff": {
-    "goal": "Measurement campaign on flow, phase 1 again: new checks that the session history made foreseeable (first on 1-2 cases), calibrate the judge, then the fix of the hook's outcome signals with a warning above 3 subagents",
-    "done_when": "python3 _agent/bench/calibrate.py exits 0 with six tests (the sixth: today's version scores between 20% and 80%); the hook fix and the subagent warning are active, with tests, and all tests in tests/ exit 0; progress check passes",
-    "budget": 45,
+    "goal": "Field review of flow with the corrected outcome signals: run /flow-review on the adopted section, sizing, delegation and lessons lines, and choose at most 3 changes",
+    "done_when": "python3 scripts/flow_hook.py report --days 14 has been read and its flags discussed; each change the user chose is applied with one 'review:' note, or one 'review:' note says that no change was chosen; all tests in tests/ exit 0; progress check passes",
+    "budget": 40,
     "read": [
-      "_agent/bench/campaign.json",
-      "_agent/prompts/flow-evolve_v2.md"
+      "flow.md"
     ],
-    "skip": "the prompts already generated in the bench (the check writer must not see them), transcripts, ADRs, flow_hook.py in full"
+    "skip": "_agent/bench (closed), transcripts, flow_hook.py in full; a commit made after the next session starts may count for that session"
   },
   "decisions": [
     {
@@ -88,16 +86,6 @@
       ],
       "due": null,
       "answer": null
-    },
-    {
-      "id": "Q3",
-      "question": "Should the replay bench run cases that need Bash? A linked Docker config folder blocks the eval sandbox",
-      "options": [
-        "fix the link, so /start and /end can be tested too",
-        "leave it, test only /next-prompt"
-      ],
-      "due": null,
-      "answer": "fix the link, so /start and /end can be tested too"
     }
   ]
 }

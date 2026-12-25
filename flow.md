@@ -1,4 +1,4 @@
-# flow — rules for Claude Code sessions (v3.4, 2026-12-18)
+# flow — rules for Claude Code sessions (v3.5, 2026-12-25)
 
 Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The user's global
 `~/.claude/CLAUDE.md` and the repo's `CLAUDE.md` win where they are stricter. Work-type modules:
@@ -10,8 +10,8 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
   `$FLOW_DATA/records-<host>.jsonl`, keyed by the repo's git remote. `FLOW_DATA` is a clone of the private
   `flow-data` repo, so laptop and workstation merge.
 - **Outcome from git, not from questions.** At the next start in the same repo the hook settles each
-  session's `committed` (a commit touches its edited files within 48 h) and `reworked` (the next session
-  edits the same files and asks for a correction). Undecidable → null, never yes. Only repos with
+  session's `committed` (a commit before the next session starts, or one touching its edited files within 48 h)
+  and `reworked` (the next session changes the same files and asks for a correction). Undecidable → null, never yes. Only repos with
   `progress.json` (adopted) are judged; the others are reported as context.
 - **One shared state per repo: `progress.json`** (tracked; schema `scripts/progress.py`, template
   `templates/progress.json`): phase, milestones, next steps, the next session's handoff, open decisions.
@@ -48,8 +48,8 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - Before a long run, name the decision each part feeds; drop the parts that feed none.
 
 ## 3. Budget and models
-- Subagents only for units the executor rule gives them (§1), at most **3** per session, each on the smallest model that does the job; their count, tokens and model are measured and the review compares outcomes with and without them.
-- Brief every subagent: purpose, the facts it needs, tool-call cap (~15, hard stop 20), return format with a word cap. A design critic gets the fixed facts and no tools.
+- Subagents only for units the executor rule gives them (§1), at most **3** per session (above it the prompt hook warns), each on the smallest model that does the job; their count, tokens and model are measured and the review compares outcomes with and without them.
+- Brief every subagent: purpose, the facts it needs, tool-call cap (~15, hard stop 20), return format with a word cap; when several run at once, a scratch subfolder of its own for each. A design critic gets the fixed facts and no tools.
 - Never read a big file whole: `head`, `grep`, sections. Batch independent reads into one call.
 - No agent, skill or state file before a session needs it; created and unused twice → delete.
 - Reports short: what was done, what the user decides, next step.
@@ -82,6 +82,8 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - What a paper found: re-read the source (full text or abstract) before repeating a claim from notes or memory to the user or in outgoing text.
 
 ## Changelog
+- v3.5 (2026-12-25): a session's files come from git too (most sessions write through Bash), so `committed` and `reworked`
+  are known for most sessions; the prompt read through the `/start` handoff is recorded; warning above 3 subagents.
 - 2026-12-24: `/end` gives one git command (add with explicit paths, commit, push) instead of the bare message, still
   run by the user; repo start/end skills are run by `/start` and `/end`, never typed.
 - v3.4 (2026-12-18): retro at `/end` on sessions with friction, triggered by a script (`retro_due`), not by
