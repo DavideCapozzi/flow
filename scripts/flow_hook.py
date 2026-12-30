@@ -9,9 +9,10 @@ Hooks (installed globally by scripts/install.sh; stdin = hook payload, stdout go
                                  above FLOW_CTX_LIMIT: finish the step, then /end; above SUB_MAX subagents: no more
 CLI:
   flow_hook.py ingest [--days 60]          measure transcripts not yet in the store
-  flow_hook.py now [--cwd DIR]             metrics of the newest session of DIR and whether its retro is due (/end)
+  flow_hook.py now [--cwd DIR]             metrics of the newest session of DIR, whether its retro and the verifier are due (/end)
   flow_hook.py verdict SID|latest yes|no [--note TEXT] [--cwd DIR]   done-when judged by its check
   flow_hook.py plan SID|latest --units S,M:sub,...|--done N [--cwd DIR]  units planned by /start, done at /end
+  flow_hook.py verified SID|latest --found N --kept N [--cwd DIR]   a verifier run: findings reported, confirmed by a rerun
   flow_hook.py budget [--cwd DIR]          call estimate for the next handoff (an estimate, never a threshold)
   flow_hook.py note TEXT                   a workflow note, a retro lesson ("lesson: applied|skipped <dest>: ...")
                                            or an applied review change ("review: ...")
@@ -58,6 +59,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import measure  # noqa: E402
 import progress  # noqa: E402
+import verifier  # noqa: E402
 
 HOME = Path.home()
 SELF = Path(__file__).resolve()
@@ -135,6 +137,7 @@ def load(c, extra=None):
     if extra is not None:
         extra.setdefault("outcome", {})
         extra.setdefault("plan", {})
+        extra.setdefault("verify", {})
         extra["version"] = []
         extra["change"] = {}
     store_file(c)
@@ -155,7 +158,7 @@ def load(c, extra=None):
                 extra["version"].append(r)
             elif extra is not None and t == "change":
                 extra["change"].setdefault(r["id"], {}).update(r)
-            elif extra is not None and t in ("outcome", "plan"):
+            elif extra is not None and t in ("outcome", "plan", "verify"):
                 extra[t].setdefault(r["session"], {}).update({f: v for f, v in r.items() if f not in ("type", "session")})
     return sessions, verdicts, notes
 
@@ -848,6 +851,7 @@ def report(c, days):
     recent = [n for n in notes if (n.get("ts") or "")[:10] >= since]
     out += lessons_lines(ss, verdicts, extra, recent)
     out += changes_lines(c, sessions, verdicts, extra, notes)
+    out += filter(None, [verifier_line(extra)])
     out.append(f"## notes ({len(recent)})")
     out += [f"- {n['ts'][:10]} {n.get('repo') or ''}: {n['text']}" for n in recent[-20:]]
     return "\n".join(out)
@@ -880,6 +884,21 @@ def budget_line(c, cwd, days=14):
     return line + ". Use it unless the next goal is clearly smaller (say why)."
 
 
+def verify_text(cwd, s, run):
+    """Whether the independent verifier is due (ADR 0008). Tools and repos without progress.json hold no results to ask about."""
+    try:
+        kind = json.loads((Path(cwd) / "progress.json").read_text()).get("kind", "project")
+    except (OSError, ValueError, AttributeError):
+        kind = None
+    return verifier.text(*verifier.state(cwd, s.get("start"), (run or {}).get("ts"), kind not in (None, "tool")))
+
+
+def verifier_line(extra):
+    runs = [r for r in extra["verify"].values() if "found" in r]
+    return (f"verifier: {len(runs)} sessions, {sum(r['found'] for r in runs)} findings, "
+            f"{sum(r['kept'] for r in runs)} confirmed") if runs else ""
+
+
 def now_line(c, cwd):
     f = latest_transcript(c, cwd)
     if not f:
@@ -892,7 +911,7 @@ def now_line(c, cwd):
             f"{s['prompts']} prompts, {s['interrupts']} interrupts, context {k(s['ctx_end'])} "
             f"(peak {k(s['ctx_peak'])}), {s['compactions']} compactions, {len(s['files'])} files edited, "
             f"{s['sub_n']} subagents ({k(s['sub_tokens'])} tokens), start: {s['start_ref'] or s['start_type']}, "
-            f"corrections {s['corrections']} · {retro_text(why)}")
+            f"corrections {s['corrections']} · {retro_text(why)} · {verify_text(cwd, s, extra['verify'].get(s['session']))}")
 
 
 UNIT = re.compile(r"^([SML])(?::(main|sub))?$")
@@ -941,6 +960,11 @@ def main(argv=None):
     g.add_argument("--units", help="comma list of S|M[:sub], in order (written by /start)")
     g.add_argument("--done", type=int, help="units completed (written by /end)")
     p.add_argument("--cwd", default=os.getcwd())
+    p = sub.add_parser("verified")
+    p.add_argument("session")
+    p.add_argument("--found", type=int, required=True, help="findings the verifier reported")
+    p.add_argument("--kept", type=int, required=True, help="findings confirmed by rerunning their command")
+    p.add_argument("--cwd", default=os.getcwd())
     p = sub.add_parser("note")
     p.add_argument("text")
     p.add_argument("--cwd", default=os.getcwd())
@@ -984,11 +1008,18 @@ def main(argv=None):
         print(f"ingested {ingest(c, a.days)} transcripts into {store_file(c)}")
     elif a.cmd == "now":
         print(now_line(c, a.cwd))
-    elif a.cmd in ("verdict", "plan"):
+    elif a.cmd in ("verdict", "plan", "verified"):
         sid = session_id(c, a.session, a.cwd)
         if not sid:
             print("no transcript for this folder", file=sys.stderr)
             return 1
+        if a.cmd == "verified":
+            if not 0 <= a.kept <= a.found:
+                print("verified: --kept must be between 0 and --found", file=sys.stderr)
+                return 2
+            append(c, [{"type": "verify", "session": sid, "ts": ts, "found": a.found, "kept": a.kept}])
+            print(f"verifier run for {sid}: {a.found} findings, {a.kept} confirmed")
+            return 0
         if a.cmd == "plan":
             try:
                 rec = {"units": parse_units(a.units)} if a.units is not None else {"done": a.done}

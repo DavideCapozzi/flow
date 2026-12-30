@@ -1,8 +1,8 @@
-# flow — rules for Claude Code sessions (v3.8, 2026-12-30)
+# flow — rules for Claude Code sessions (v3.9.1, 2026-12-30)
 
 Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The user's global
 `~/.claude/CLAUDE.md` and the repo's `CLAUDE.md` win where they are stricter. Work-type modules:
-`modules/<type>.md`, read only when the repo says so. Design: ADR 0002 (measured loop), ADR 0003 (shared state), ADR 0004 (outcome, sizing, delegation), ADR 0005 (retro), ADR 0006 (filter, assessment of changes), ADR 0007 (notes that return, guard).
+`modules/<type>.md`, read only when the repo says so. Design: ADR 0002 (measured loop), ADR 0003 (shared state), ADR 0004 (outcome, sizing, delegation), ADR 0005 (retro), ADR 0006 (filter, assessment of changes), ADR 0007 (notes that return, guard), ADR 0008 (verifier).
 
 ## 1. The session loop
 - **Measured for free.** A global SessionStart hook measures every earlier session (tool calls, context
@@ -35,6 +35,9 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - **Notes return.** `/start` reads this repo's notes of earlier sessions (`flow_hook.py notes`) and reports at most 3 that change how the
   goal is done. A note at `/end` that prints `seen before:` is a problem met twice: propose a check that fails on it, not another rule.
 - **Guard.** A PreToolUse hook (`scripts/guard.py`) stops the forbidden shell commands and names the alternative; a rule it covers is not repeated here.
+- **Verifier.** When a session changes files that can change results (`Paths:` in the repo's `docs/verify.md`), `now` prints
+  `verify: due`: one independent subagent gets the change and the requirements, never your conclusion, and only findings confirmed
+  by a rerun count (`skills/end/verify.md`). Run it earlier, before a long run on real data, when one follows.
 - **End** (`/end`): measure; the done-when is the stop rule: with a runnable check record its result
   (never ask), without one record nothing; record the units done; one generic lesson as a note; update
   `progress.json` and run its check (`--public` in a public repo); give one pasteable git command (add, commit, push).
@@ -62,7 +65,7 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - Brief every subagent: purpose, the facts it needs, tool-call cap (~15, hard stop 20), return format with a word cap; when several run at once, a scratch subfolder of its own for each. A design critic gets the fixed facts and no tools.
 - Never read a big file whole: `head`, `grep`, sections. Batch independent reads into one call.
 - No agent, skill or state file before a session needs it; created and unused twice → delete.
-- Reports short: what was done, what the user decides, next step.
+- Reports short: what was done, what the user decides, next step. The user's own actions stand apart from what is done, each with its repo, or "nothing to do".
 
 ## 4. Environment and shell
 - **Pre-flight** is the first call: the project's micromamba env (`~/micromamba/envs/<repo-dir>/bin/`; tools are not on PATH), data on disk, network, `sudo -n true` if needed. Missing → stop and ask.
@@ -91,6 +94,9 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - What a paper found: re-read the source (full text or abstract) before repeating a claim from notes or memory to the user or in outgoing text.
 
 ## Changelog
+- v3.9.1 (2026-12-30): closing reports list the user's actions apart from what is done (retro).
+- v3.9 (2026-12-30): independent verifier when files that can change results changed, due by script, run at `/end`;
+  one brief for all, `docs/verify.md` per project (ADR 0008).
 - v3.8 (2026-12-30): `/start` reads the repo's notes; `/end` spots a problem already noted and proposes a check; a hook stops
   `find /` and `pkill -f`, whose two rules are removed (ADR 0007).
 - v3.7 (2026-12-25): retro candidates filtered by a script, `(FLOW)` mark, at most one change to flow per session; changes

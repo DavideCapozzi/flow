@@ -13,8 +13,8 @@ F="$FLOW_HOME/scripts" (set by flow's install.sh).
    `evidence (unit) → change`, no data, names or paths; none → no `--note`. It prints `seen before:` and the problem
    is the same → propose a check (test, script, hook) that fails on the error already seen, not another rule (retro due: a candidate; else one closing line, no question).
    Units done: `python3 "$F/flow_hook.py" plan latest --done N`. Another session open in this repo → this session's SID, not `latest`.
-2. Measure: `python3 "$F/flow_hook.py" now` (calls, context, files edited, subagents, `retro:`).
-   `retro: due (...)` → read `retro.md` next to this file and follow it; `retro: skip` → no retro, no question.
+2. Measure: `python3 "$F/flow_hook.py" now`. `verify: due (...)` → follow `verify.md` next to this file, before the verdict of step 1;
+   `verify: no docs/verify.md` → one closing line proposes it (`templates/verify.md`). `retro: due (...)` → follow `retro.md`; `skip` → nothing.
 3. Update `progress.json` (no file → `bash "$F/init.sh" .` first), within the schema limits:
    `updated` today, `phase`, milestone statuses, `next` (≤ 5), `handoff` for the next session (goal,
    `done_when` as a runnable check, `budget` = estimate from `python3 "$F/flow_hook.py" budget`,
