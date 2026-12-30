@@ -28,8 +28,8 @@ F="$FLOW_HOME/scripts" (set by flow's install.sh).
 5. A repo end skill (e.g. `.claude/skills/session-end/SKILL.md`) adds repo checks: read it by path and run them
    yourself, before step 3, never ask the user to type it; do not duplicate state that
    `progress.json` now holds. Scratch notes go to `_agent/` (gitignored).
-6. Give, never run: ONE code block with one line that works as pasted from any folder (at /end this replaces
-   the bare commit message): `cd <repo> && git add <paths> && git commit -m '<message>' && git push`.
+6. Give, never run: ONE code block, pasteable from any folder, replacing the bare commit message; the commit alone on its
+   line, one blank line above and below: `cd <repo> && git add <paths> &&`, blank, `git commit -m '<message>' &&`, blank, `git push`.
    - `<paths>`: explicit, from `git status --porcelain -uall`, never `-A` or `.`: all tracked changes, `progress.json`
      and the untracked files that belong to the project. Leave out secrets, data, generated outputs, scratch and
      files > 5 MB; PUBLIC repo → read each untracked file first. Name what is left out in one line, with the reason.

@@ -2,7 +2,7 @@
   "schema": 1,
   "title": "flow",
   "kind": "tool",
-  "phase": "v3.9.1 in use, laptop only: one independent verifier, due by script when files that can change results changed; proven on one past error, not yet used in a real session; next is adopting the remaining repos",
+  "phase": "v3.9.2 in use, laptop only: the git command of /end shows the commit on its own line; one more private repo adopted on 2026-12-30; the verifier has not yet run in a real session; next is adopting the remaining repos",
   "updated": "2026-12-30",
   "milestones": [
     {
@@ -72,20 +72,21 @@
     }
   ],
   "next": [
-    "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first), docs/verify.md included",
+    "Adopt the next private repo in the local rollout order with the adoption prompt v1.1 (commit its pending changes first), docs/verify.md included",
     "After the first real verifier run: is the brief clear, does it catch values equal to a computed threshold (missed in the trial), how many findings are confirmed",
     "Next review: judge changes C4-C8 (repeat starts at 7-9%, read its counts), widen the pattern that counts the quick check, merge or remove one overlapping rule, decide whether the 150k warning should follow the plan, check that reworked still sees corrections after /start",
     "Final phase, after a good flow: view all projects, what to merge, retire or extract as shared skills. The user has not described it fully: ask before designing"
   ],
   "handoff": {
-    "goal": "Adopt the next active private repo (the user says which): progress.json from its real state, docs/verify.md if it produces results, old state files moved before any delete",
+    "goal": "Adopt the next private repo in the order of _agent/ROLLOUT.md: progress.json from its real state, docs/verify.md if it produces results, old state files moved before any delete",
     "done_when": "in the adopted repo python3 $FLOW_HOME/scripts/progress.py check progress.json prints OK, and flow_hook.py now run there does not print 'verify: no docs/verify.md'",
     "budget": 40,
     "read": [
       "~/projects/prompts/flow_adopt_v1.1.md",
-      "templates/verify.md"
+      "templates/verify.md",
+      "_agent/ROLLOUT.md: adoption order"
     ],
-    "skip": "phases 1 and 2 (closed), the trial of the verifier (ADR 0008), the final phase, repos ahead on the other machine"
+    "skip": "repos already adopted, phases 1 and 2 (closed), the trial of the verifier (ADR 0008), the final phase, repos ahead on the other machine"
   },
   "decisions": [
     {

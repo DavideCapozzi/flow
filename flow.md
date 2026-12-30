@@ -1,4 +1,4 @@
-# flow — rules for Claude Code sessions (v3.9.1, 2026-12-30)
+# flow — rules for Claude Code sessions (v3.9.2, 2026-12-30)
 
 Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The user's global
 `~/.claude/CLAUDE.md` and the repo's `CLAUDE.md` win where they are stricter. Work-type modules:
@@ -40,7 +40,7 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
   by a rerun count (`skills/end/verify.md`). Run it earlier, before a long run on real data, when one follows.
 - **End** (`/end`): measure; the done-when is the stop rule: with a runnable check record its result
   (never ask), without one record nothing; record the units done; one generic lesson as a note; update
-  `progress.json` and run its check (`--public` in a public repo); give one pasteable git command (add, commit, push).
+  `progress.json` and run its check (`--public` in a public repo); give one pasteable git command (add, commit, push; the commit on its own line between blank lines).
   **Retro** only when `now` prints `retro: due` (interrupts, correction requests, verdict no, units not done):
   ≤ 3 lessons from moments of the session, each with a destination (check > pointer > rule), filtered by a script on how often
   the problem was seen and what it cost; at most one changes flow. `(FLOW)` = strong evidence and a small change, not a proven
@@ -94,6 +94,7 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - What a paper found: re-read the source (full text or abstract) before repeating a claim from notes or memory to the user or in outgoing text.
 
 ## Changelog
+- v3.9.2 (2026-12-30): the git command of `/end` has the commit on its own line, a blank line above and below; same result.
 - v3.9.1 (2026-12-30): closing reports list the user's actions apart from what is done (retro).
 - v3.9 (2026-12-30): independent verifier when files that can change results changed, due by script, run at `/end`;
   one brief for all, `docs/verify.md` per project (ADR 0008).
