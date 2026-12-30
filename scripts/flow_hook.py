@@ -15,6 +15,8 @@ CLI:
   flow_hook.py budget [--cwd DIR]          call estimate for the next handoff (an estimate, never a threshold)
   flow_hook.py note TEXT                   a workflow note, a retro lesson ("lesson: applied|skipped <dest>: ...")
                                            or an applied review change ("review: ...")
+                                           prints "seen before" when an earlier session of the repo noted it already
+  flow_hook.py notes [--cwd DIR] [--max 40]   the repo's notes, newest first, duplicates merged (/start; nothing if none)
   flow_hook.py candidate --scope flow|repo --match REGEX --cost CALLS --lines N   retro filter: propose, "propose (FLOW)"
                                            or drop, from the earlier sessions whose notes match (ADR 0006)
   flow_hook.py change add TEXT --metric M [--used-if REGEX] [--version V]   a change to flow, with the number it should move
@@ -86,7 +88,15 @@ COST_MIN = {"flow": 10, "repo": 3}  # tool calls lost in this session that justi
 MARK_LINES = 5  # "(FLOW)": seen often, costly and at most this many lines to write
 BROAD, BROAD_MIN_N = 1 / 3, 10  # a pattern matching more than this share of the notes finds nothing in particular
 SAME = 0.10  # a metric moved by less than this (points for a share, relative for a median) has not moved
-METRICS = {"done": 1, "committed": 1, "within": 1, "reworked": -1, "rules": -1, "ctx": -1, "tools": -1}  # 1: higher is better
+METRICS = {"done": 1, "committed": 1, "within": 1,  # 1: higher is better
+           "reworked": -1, "rules": -1, "ctx": -1, "tools": -1, "repeat": -1}
+# Notes that return in later sessions (ADR 0007), tuned only by /flow-review.
+SEEN_SIM, DUP_SIM = 0.21, 0.5  # word overlap (Jaccard) of two notes on the same problem; of two copies of one note
+NOTES_BYTES, NOTE_CHARS = 7_500, 300  # `notes` prints at most ~2k tokens, each note cut here
+NOTE_TAG = re.compile(r"^(?:lesson: \w+ \w+:|friction:)\s*")
+COMMON = set("""the and for with from are was were been its this that not only one two before after when than then into each
+every all same more less over under again without instead which had has have did does per unit rule check pointer note lesson
+applied skipped friction session""".split())
 LESSON = re.compile(r"^lesson: (applied|skipped) (\w+): ")
 FLOW_ROOT = SELF.parent.parent
 
@@ -613,10 +623,73 @@ def retro_due(s, verdict=None, plan=None):
     return why
 
 
+def problem_notes(notes):
+    """The notes about problems: not the review and prompt logs."""
+    return [n for n in notes if not (n.get("text") or "").startswith(("review:", "prompt:"))]
+
+
+def note_words(text):
+    """The words that name a note's problem, cut to 6 letters so that word forms meet."""
+    return {w[:6] for w in re.findall(r"[a-z]{3,}", NOTE_TAG.sub("", text or "").lower()) if w not in COMMON}
+
+
+def overlap(a, b):
+    return len(a & b) / len(a | b) if a | b else 0.0
+
+
+def seen_before(notes, text, repo, sid):
+    """The most similar note another session left in the same repo, or None."""
+    words = note_words(text)
+    best = max(((overlap(words, note_words(n.get("text"))), n) for n in problem_notes(notes)
+                if n.get("repo") == repo and not (sid and n.get("session") == sid)), key=lambda x: x[0], default=(0, None))
+    return best[1] if best[0] >= SEEN_SIM else None
+
+
+def add_note(c, text, sid, repo, ts):
+    """Store a note; returns the "seen before" line when an earlier session of the repo already noted the problem."""
+    old = seen_before(load(c)[2], text, repo, sid) if problem_notes([{"text": text}]) else None
+    append(c, [{"type": "note", "text": text, "ts": ts, "host": HOST, "session": sid, "repo": repo}])
+    return f"seen before: {(old.get('ts') or '')[:10]} {old['text'][:NOTE_CHARS]}" if old else ""
+
+
+def notes_list(c, cwd, top):
+    """This repo's notes, newest first, copies merged into the newest one, within NOTES_BYTES. "" without notes."""
+    repo = repo_id(cwd) or measure.repo_of(cwd, c["projects"])
+    rows = []  # [note, words, times seen]
+    mine = [n for n in problem_notes(load(c)[2]) if n.get("repo") == repo]
+    for n in sorted(mine, key=lambda n: n.get("ts") or "", reverse=True):
+        words = note_words(n.get("text"))
+        twin = next((r for r in rows if overlap(words, r[1]) >= DUP_SIM), None)
+        if twin:
+            twin[2] += 1
+        else:
+            rows.append([n, words, 1])
+    out, size = [], 0
+    for n, _, times in rows[:top]:
+        line = f"- {(n.get('ts') or '')[:10]} {f'(x{times}) ' if times > 1 else ''}{n['text'][:NOTE_CHARS]}"
+        size += len(line.encode()) + 1
+        if size > NOTES_BYTES:
+            break
+        out.append(line)
+    return "\n".join(out)
+
+
+def repeated_sessions(notes):
+    """(sessions with a note, those whose note an earlier session of the repo had already left)."""
+    noted, again, earlier = set(), set(), []
+    for n in sorted(problem_notes(notes), key=lambda n: n.get("ts") or ""):
+        if n.get("session"):
+            noted.add(n["session"])
+            if seen_before(earlier, n["text"], n.get("repo"), n["session"]):
+                again.add(n["session"])
+        earlier.append(n)
+    return noted, again
+
+
 def candidate(c, cwd, scope, match, cost, lines):
     """The retro filter: how many earlier sessions noted the same problem, what it cost now, how small the fix is."""
     pat, cur = re.compile(match, re.I), session_id(c, "latest", cwd)
-    notes = [n for n in load(c)[2] if not (n.get("text") or "").startswith(("review:", "prompt:")) and n.get("session") != cur]
+    notes = [n for n in problem_notes(load(c)[2]) if n.get("session") != cur]
     hits = [n for n in notes if pat.search(n.get("text") or "")]
     if len(notes) >= BROAD_MIN_N and len(hits) > BROAD * len(notes):
         raise ValueError(f"pattern matches {len(hits)} of {len(notes)} notes: name the problem more narrowly")
@@ -632,7 +705,7 @@ def candidate(c, cwd, scope, match, cost, lines):
     return "\n".join(out)
 
 
-def metric_of(name, ss, verdicts, extra, ruled):
+def metric_of(name, ss, verdicts, extra, notes):
     """(value, sessions where it is known) of a change's metric over some sessions."""
     if name in ("ctx", "tools"):
         xs = [s["ctx_end" if name == "ctx" else "tools"] for s in ss]
@@ -643,7 +716,11 @@ def metric_of(name, ss, verdicts, extra, ruled):
         plans = [(s, extra["plan"].get(s["session"], {}).get("units")) for s in ss]
         xs = [s["ctx_end"] <= plan_cap(u) for s, u in plans if u]
     elif name == "rules":
+        ruled = {n.get("session") for n in notes if (n.get("text") or "").startswith("lesson: applied rule")}
         xs = [s["session"] in ruled for s in ss]
+    elif name == "repeat":
+        noted, again = repeated_sessions(notes)
+        xs = [s["session"] in again for s in ss if s["session"] in noted]
     else:
         xs = known(ss, extra, name)
     return (sum(xs) / len(xs) if xs else None), len(xs)
@@ -658,7 +735,6 @@ def moved(name, old, new):
 def changes_lines(c, sessions, verdicts, extra, notes):
     """Each open change on the number it should move: the sessions before it, those after it and, when only some
     prompts use it, with and without it among those after."""
-    ruled = {n.get("session") for n in notes if (n.get("text") or "").startswith("lesson: applied rule")}
     ss = sorted((s for s in sessions.values() if s.get("adopted") and s.get("ctx_end") and s.get("start")),
                 key=lambda s: ts_of(s["start"]))
     out, judged = [], collections.Counter(ch["verdict"] for ch in extra["change"].values() if ch.get("verdict"))
@@ -669,7 +745,7 @@ def changes_lines(c, sessions, verdicts, extra, notes):
         show = lambda v, m=m: "-" if v is None else k(v) if m == "ctx" else f"{v:.0f}" if m == "tools" else f"{v:.0%}"  # noqa: E731
         after = [s for s in ss if ts_of(s["start"]) >= start]
         before = [s for s in ss if ts_of(s["start"]) < start][-max(REVIEW_SESSIONS, len(after)):]
-        (old, n_old), (new, n_new) = (metric_of(m, x, verdicts, extra, ruled) for x in (before, after))
+        (old, n_old), (new, n_new) = (metric_of(m, x, verdicts, extra, notes) for x in (before, after))
         ready = n_new >= REVIEW_SESSIONS and n_old >= REVIEW_SESSIONS
         line = (f"{'JUDGE ' if ready else ''}{cid} v{ch.get('version')}: {ch['text']}\t{m} {show(old)} (n {n_old}) → "
                 f"{show(new)} (n {n_new})\t{moved(m, old, new) if ready else f'wait: {n_new}/{REVIEW_SESSIONS} sessions'}")
@@ -678,7 +754,7 @@ def changes_lines(c, sessions, verdicts, extra, notes):
             use = [s for s in after if pat.search(prompt_text(s.get("start_ref"), c["projects"] / (s.get("repo") or ""),
                                                               c["prompts"]) or "")]
             rest = [s for s in after if s not in use]
-            (a, n_a), (b, n_b) = (metric_of(m, x, verdicts, extra, ruled) for x in (use, rest))
+            (a, n_a), (b, n_b) = (metric_of(m, x, verdicts, extra, notes) for x in (use, rest))
             line += f"\twith it {show(a)} (n {n_a}), without {show(b)} (n {n_b})"
         out.append(line)
     return [f"## changes (open {len(out)}; judged {', '.join(f'{v} {n}' for v, n in judged.items()) or 'none'}; "
@@ -868,6 +944,9 @@ def main(argv=None):
     p = sub.add_parser("note")
     p.add_argument("text")
     p.add_argument("--cwd", default=os.getcwd())
+    p = sub.add_parser("notes")
+    p.add_argument("--cwd", default=os.getcwd())
+    p.add_argument("--max", type=int, default=40)
     p = sub.add_parser("candidate")
     p.add_argument("--scope", choices=tuple(COST_MIN), required=True, help="flow: a file every repo uses; repo: this repo only")
     p.add_argument("--match", required=True, help="regex that names the problem in earlier notes")
@@ -924,12 +1003,15 @@ def main(argv=None):
         append(c, [{"type": "verdict", "session": sid, "verdict": a.verdict, "by": a.by, "ts": ts, "repo": repo,
                        "host": HOST}])
         if a.note:
-            append(c, [{"type": "note", "session": sid, "text": a.note, "ts": ts, "repo": repo}])
-        print(f"recorded {a.verdict} for {sid}")
+            seen = add_note(c, a.note, sid, repo, ts)
+        print(f"recorded {a.verdict} for {sid}" + (f"\n{seen}" if a.note and seen else ""))
     elif a.cmd == "note":
-        append(c, [{"type": "note", "text": a.text, "ts": ts, "host": HOST, "session": session_id(c, "latest", a.cwd),
-                    "repo": repo_id(a.cwd) or measure.repo_of(a.cwd, c["projects"])}])
-        print("noted")
+        seen = add_note(c, a.text, session_id(c, "latest", a.cwd), repo_id(a.cwd) or measure.repo_of(a.cwd, c["projects"]), ts)
+        print("noted" + (f"\n{seen}" if seen else ""))
+    elif a.cmd == "notes":
+        out = notes_list(c, a.cwd, a.max)
+        if out:
+            print(out)
     elif a.cmd in ("candidate", "change"):
         try:
             if a.cmd == "candidate":

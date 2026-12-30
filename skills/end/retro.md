@@ -22,5 +22,5 @@ F="$FLOW_HOME/scripts". The reasons in `retro: due (...)` say where to look. No 
    One note per proposed candidate: `note "lesson: applied|skipped check|pointer|rule: <lesson>"`.
 7. A `flow` change applied that alters what sessions do: raise the last number of the version in the title of `flow.md`
    (3.7 → 3.7.1), one changelog line, then `python3 "$F/flow_hook.py" change add "<change>" --metric
-   done|committed|reworked|ctx|tools|within|rules [--used-if "<regex on the start prompt>"]`.
+   done|committed|reworked|ctx|tools|within|rules|repeat [--used-if "<regex on the start prompt>"]`.
 8. In the /end output: `retro: N candidates, M proposed, K applied`.

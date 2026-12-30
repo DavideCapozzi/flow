@@ -1,8 +1,8 @@
-# flow — rules for Claude Code sessions (v3.7, 2026-12-25)
+# flow — rules for Claude Code sessions (v3.8, 2026-12-30)
 
 Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The user's global
 `~/.claude/CLAUDE.md` and the repo's `CLAUDE.md` win where they are stricter. Work-type modules:
-`modules/<type>.md`, read only when the repo says so. Design: ADR 0002 (measured loop), ADR 0003 (shared state), ADR 0004 (outcome, sizing, delegation), ADR 0005 (retro), ADR 0006 (filter, assessment of changes).
+`modules/<type>.md`, read only when the repo says so. Design: ADR 0002 (measured loop), ADR 0003 (shared state), ADR 0004 (outcome, sizing, delegation), ADR 0005 (retro), ADR 0006 (filter, assessment of changes), ADR 0007 (notes that return, guard).
 
 ## 1. The session loop
 - **Measured for free.** A global SessionStart hook measures every earlier session (tool calls, context
@@ -32,6 +32,9 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
   `flow_hook.py budget` is an estimate for planning, not a threshold.
 - **Context.** At `FLOW_CTX_SOFT` (150k) the hook says: close the current step, start no new unit,
   prepare `/end`. At `FLOW_CTX_LIMIT` (250k): finish the step, `/end`, new session.
+- **Notes return.** `/start` reads this repo's notes of earlier sessions (`flow_hook.py notes`) and reports at most 3 that change how the
+  goal is done. A note at `/end` that prints `seen before:` is a problem met twice: propose a check that fails on it, not another rule.
+- **Guard.** A PreToolUse hook (`scripts/guard.py`) stops the forbidden shell commands and names the alternative; a rule it covers is not repeated here.
 - **End** (`/end`): measure; the done-when is the stop rule: with a runnable check record its result
   (never ask), without one record nothing; record the units done; one generic lesson as a note; update
   `progress.json` and run its check (`--public` in a public repo); give one pasteable git command (add, commit, push).
@@ -65,9 +68,8 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - **Pre-flight** is the first call: the project's micromamba env (`~/micromamba/envs/<repo-dir>/bin/`; tools are not on PATH), data on disk, network, `sudo -n true` if needed. Missing → stop and ask.
 - Installs only in the project env; `sudo` is the user's (give the command).
 - Every install is dry-run first (`--dry-run`); one that would upgrade or replace pinned packages (e.g. a newer R) is refused: implement or pick another package.
-- Absolute paths in prompts and briefs. Search `~/projects` before `/`; never `find /`.
+- Absolute paths in prompts and briefs. Search `~/projects` first.
 - Every `curl`: `-sf --max-time 30`; an HTTP error fails, it is never saved as a file.
-- Kill by PID, never `pkill -f <pattern>`.
 - No command waits for input: check that a tool exists before using it (`command -v`), quote file variables, `</dev/null` on long commands.
 - Runs > 2 min: in background, report progress after 2 min; a flat line = stalled, stop it.
 - Scripts that parse text: `LC_ALL=C`, plain `grep -E`; print the hit count before trusting a 0.
@@ -89,6 +91,8 @@ Read by `/start` once per session (installed from this repo, `$FLOW_HOME`). The 
 - What a paper found: re-read the source (full text or abstract) before repeating a claim from notes or memory to the user or in outgoing text.
 
 ## Changelog
+- v3.8 (2026-12-30): `/start` reads the repo's notes; `/end` spots a problem already noted and proposes a check; a hook stops
+  `find /` and `pkill -f`, whose two rules are removed (ADR 0007).
 - v3.7 (2026-12-25): retro candidates filtered by a script, `(FLOW)` mark, at most one change to flow per session; changes
   recorded with a metric and judged at the review, which also merges or removes a rule (ADR 0006).
 - 2026-12-25: flow versions logged at start, `### by flow version` in the report (measuring only, still v3.6).

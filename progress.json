@@ -2,8 +2,8 @@
   "schema": 1,
   "title": "flow",
   "kind": "tool",
-  "phase": "v3.7 trial: retro filtered by a script, versions logged, each change to flow recorded with a metric and judged at the review, laptop only",
-  "updated": "2026-12-25",
+  "phase": "v3.8 in use, laptop only: notes return at start, repeated problems become checks, guard on two forbidden commands; next is phase 2, an independent verifier",
+  "updated": "2026-12-30",
   "milestones": [
     {
       "name": "Measured loop live: hooks, /start, /end, /flow-review",
@@ -54,23 +54,38 @@
       "name": "Second machine: install and merge records",
       "status": "todo",
       "weight": 2
+    },
+    {
+      "name": "Phase 1: session notes return at start, repeated problems become checks, guard on forbidden commands",
+      "status": "done",
+      "weight": 2
+    },
+    {
+      "name": "Phase 2: independent verifier when numbers, methods or results change",
+      "status": "active",
+      "weight": 2
+    },
+    {
+      "name": "Final phase: overview and care of all projects in the target folder",
+      "status": "todo",
+      "weight": 3
     }
   ],
   "next": [
+    "Phase 2: independent verifier, ideas from pstack (only findings proven by a run) and Osmani (the reviewer gets the change and the requirements, never the author's conclusion)",
     "Adopt the next active private repo with the adoption prompt v1.1 (commit its pending changes first)",
-    "Measure v3.7 in normal work in the adopted repos until review ready; the retro filter thresholds are first guesses",
-    "Next review: judge changes C1-C3 (keep, revert, merge), merge or remove one overlapping rule, decide whether the 150k warning should follow the plan (three S units may reach 225k)",
-    "If retros trigger on false correction requests: narrow the correction pattern in /flow-review, not in a session"
+    "Next review: judge changes C4-C6 (repeat starts at 7-9%, read its counts), widen the pattern that counts the quick check, merge or remove one overlapping rule, decide whether the 150k warning should follow the plan, check that reworked still sees corrections after /start",
+    "Final phase, after a good flow: view all projects, what to merge, retire or extract as shared skills. The user has not described it fully: ask before designing"
   ],
   "handoff": {
-    "goal": "Adopt the next active private repo in flow, one repo in one session started inside that repo; the user names the repo",
-    "done_when": "in the adopted repo python3 $FLOW_HOME/scripts/progress.py check progress.json exits 0, and python3 $FLOW_HOME/scripts/flow_hook.py report --days 14 lists the repo under adopted once its session is measured",
+    "goal": "Phase 2: an independent verifier when numbers, methods or results change. It gets the change and the requirements, never the author's conclusion, and reports only findings proven by a run",
+    "done_when": "python3 -m unittest discover -s tests passes with new tests on when the verifier is due, one real past error is found by it in a trial, python3 scripts/progress.py check progress.json --public prints OK",
     "budget": 45,
     "read": [
-      "~/projects/prompts/flow_adopt_v1.1.md (written for v3.1: flow.md wins where they differ)",
-      "flow.md"
+      "docs/decisions/0007-notes-return-and-guard.md",
+      "skills/end/SKILL.md"
     ],
-    "skip": "the 2026-12-25 review (closed, three review notes logged), _agent/bench (closed), transcripts; the repo that is ahead on the workstation is not adopted from the laptop"
+    "skip": "phase 1 (closed, v3.8), the external skill repos (ideas already in next), transcripts, _agent/bench, the final phase"
   },
   "decisions": [
     {

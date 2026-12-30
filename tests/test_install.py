@@ -31,6 +31,13 @@ class InstallTest(unittest.TestCase):
             s = json.loads((claude / "settings.json").read_text())
             self.assertEqual(len(s["hooks"]["UserPromptSubmit"]), 2)
             self.assertIn("session-start", json.dumps(s["hooks"]["SessionStart"]))
+            pre, = s["hooks"]["PreToolUse"]
+            self.assertEqual(pre["matcher"], "Bash")
+            stop = '{"tool_input": {"command": "find / -name x"}}'
+            sh = lambda cmd: subprocess.run(["sh", "-c", cmd], input=stop, capture_output=True, text=True)
+            self.assertIn('"deny"', sh(pre["hooks"][0]["command"]).stdout)
+            gone = sh(pre["hooks"][0]["command"].replace("guard.py", "missing.py"))
+            self.assertEqual((gone.returncode, gone.stdout), (0, ""))  # a missing script blocks nothing
             self.assertEqual(s["env"]["FLOW_HOME"], str(SCRIPT.parents[1]))
             for name in ("start", "end", "flow-review", "next-prompt"):
                 self.assertTrue((claude / "skills" / name / "SKILL.md").is_file())

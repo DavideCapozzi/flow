@@ -32,12 +32,15 @@ path, home, mode, data = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4
 old = json.loads(path.read_text()) if path.is_file() else {}
 new = json.loads(json.dumps(old))
 hook = lambda sub: f'python3 "{home}/scripts/flow_hook.py" {sub}'
-ours = lambda h: "flow_hook.py" in json.dumps(h)
+guard = f'python3 "{home}/scripts/guard.py" || true  # flow guard'  # || true: python exits 2 (= block) on a missing file
+ours = lambda h: "flow_hook.py" in json.dumps(h) or "# flow guard" in json.dumps(h)
 hooks = new.setdefault("hooks", {})
-for event, sub, timeout in (("SessionStart", "session-start", 30), ("UserPromptSubmit", "prompt", 10)):
+for event, command, timeout in (("SessionStart", hook("session-start"), 30), ("UserPromptSubmit", hook("prompt"), 10),
+                                ("PreToolUse", guard, 5)):
     groups = [g for g in hooks.get(event, []) if not ours(g)]
     if mode != "--uninstall":
-        groups.append({"hooks": [{"type": "command", "command": hook(sub), "timeout": timeout}]})
+        only = {"matcher": "Bash"} if event == "PreToolUse" else {}
+        groups.append({**only, "hooks": [{"type": "command", "command": command, "timeout": timeout}]})
     if groups:
         hooks[event] = groups
     else:

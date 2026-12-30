@@ -9,10 +9,10 @@ F="$FLOW_HOME/scripts" (set by flow's install.sh).
 
 1. Done-when (from the start prompt or the `progress.json` handoff) is the stop rule. Runnable check →
    run it and record, never ask: `python3 "$F/flow_hook.py" verdict latest yes|no --note "<lesson>"`.
-   No runnable check → record no verdict (commits and rework are measured from git). `<lesson>`: one
-   generic line `evidence (unit) → change`, no data, names or paths; none → no `--note`.
-   Units: `python3 "$F/flow_hook.py" plan latest --done N` (N units of the /start plan completed).
-   Another session open in the same repo → `latest` is the wrong one: pass this session's SID instead.
+   No runnable check → no verdict (commits and rework come from git). `<lesson>`: one generic line
+   `evidence (unit) → change`, no data, names or paths; none → no `--note`. It prints `seen before:` and the problem
+   is the same → propose a check (test, script, hook) that fails on the error already seen, not another rule (retro due: a candidate; else one closing line, no question).
+   Units done: `python3 "$F/flow_hook.py" plan latest --done N`. Another session open in this repo → this session's SID, not `latest`.
 2. Measure: `python3 "$F/flow_hook.py" now` (calls, context, files edited, subagents, `retro:`).
    `retro: due (...)` → read `retro.md` next to this file and follow it; `retro: skip` → no retro, no question.
 3. Update `progress.json` (no file → `bash "$F/init.sh" .` first), within the schema limits:

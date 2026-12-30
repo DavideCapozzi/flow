@@ -14,7 +14,8 @@ disable-model-invocation: true
      then drop the decision once applied) and to the repo files the step needs.
 3. Read, in order and nothing else: the prompt file the user named, else `progress.json` (`handoff`,
    `next`, open `decisions`); no `progress.json` → `_agent/NEXT_SESSION.md` and suggest
-   `$FLOW_HOME/scripts/init.sh .`. Then `$FLOW_HOME/flow.md` (the rules, ~1.5k tokens).
+   `$FLOW_HOME/scripts/init.sh .`. Then `$FLOW_HOME/flow.md` (the rules, ~1.5k tokens) and this repo's notes from
+   earlier sessions: `python3 "$FLOW_HOME/scripts/flow_hook.py" notes` (private: never copy them into tracked files).
 4. A repo start skill in `.claude/skills/` (e.g. `session-start`) adds repo checks: read it by path and run it
    yourself, never ask the user to type it; its
    state files yield to `progress.json` once the repo has one.
@@ -26,5 +27,6 @@ disable-model-invocation: true
 6. Report in ≤ 6 lines, in the user's language: goal, done-when (a runnable check), units
    (e.g. `S read, M:sub survey, M code`), call estimate (handoff budget, or
    `python3 "$FLOW_HOME/scripts/flow_hook.py" budget`), decision at stake. Missing done-when → propose one.
+   Then at most 3 of the notes, only those that change how this goal is done, one line each; none → say nothing.
 7. After the user's OK, record the units, then start the first:
    `python3 "$FLOW_HOME/scripts/flow_hook.py" plan latest --units S,M:sub,M`.

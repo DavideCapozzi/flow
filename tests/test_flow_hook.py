@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import flow_hook  # noqa: E402
@@ -71,6 +72,7 @@ class FlowHookTest(unittest.TestCase):
             sys.stdin = old_stdin
         return rc, buf.getvalue()
 
+    @mock.patch.object(flow_hook, "LIVE_H", 48)  # the fixtures are from today: live at any hour the test runs
     def test_loop(self):
         payload = {"session_id": "cur", "cwd": str(self.cwd), "source": "startup",
                    "transcript_path": str(self.folder / "cur.jsonl")}
@@ -409,6 +411,67 @@ class FlowHookTest(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 rc, _ = self.run_cli(["candidate", "--scope", "flow", "--match", bad, "--cost", "1", "--lines", "1", "--cwd", str(self.cwd)])
             self.assertEqual(rc, 2, bad)
+
+    def notes(self, *items, repo="demo"):
+        flow_hook.append(flow_hook.cfg(), [{"type": "note", "session": s, "ts": f"2026-12-{d:02}T01:00:00", "text": t,
+                                            "repo": repo} for d, s, t in items])
+
+    def list_notes(self, *a):
+        return self.run_cli(["notes", "--cwd", str(self.cwd), *a])[1].splitlines()
+
+    def test_notes_only_this_repo_newest_first(self):
+        self.notes((1, "a", "slow browser test"), (3, "b", "wrong reference path"), (4, "b", "review: x"), (5, "b", "prompt: y"))
+        self.notes((9, "c", "another project"), repo="other")
+        self.assertEqual(self.list_notes(), ["- 2026-12-03 wrong reference path", "- 2026-12-01 slow browser test"])
+
+    def test_notes_none_prints_nothing(self):
+        self.notes((9, "c", "another project"), repo="other")
+        self.assertEqual(self.run_cli(["notes", "--cwd", str(self.cwd)]), (0, ""))
+
+    def test_notes_capped(self):
+        # words with no letters in common, 300+ bytes per note: the size cap bites before --max
+        self.notes(*((1 + i % 28, f"s{i}", " ".join(f"{chr(97 + i % 26)}{chr(97 + i // 26)}{chr(97 + j)}→" for j in range(26)) * 3)
+                     for i in range(60)))
+        out = self.list_notes("--max", "60")
+        self.assertLess(len(out), 60)
+        self.assertLessEqual(len("\n".join(out).encode()) + 1, 8000)
+        self.assertEqual(len(self.list_notes("--max", "2")), 2)
+
+    def test_notes_merge_copies(self):
+        self.notes((1, "a", "timing probe showed a long run → optimise first"), (2, "b", "A timing probe showed a long run -> optimise first"),
+                   (3, "c", "wrong reference path"))
+        self.assertEqual(self.list_notes(), ["- 2026-12-03 wrong reference path",
+                                             "- 2026-12-02 (x2) A timing probe showed a long run -> optimise first"])
+
+    # Real pairs from the store, 2026-12: the same problem in other words, and two that only share a topic.
+    DISK = ("a disk-wide find timed out (1 call) → search named folders only",
+            "a search from the filesystem root ran past the timeout (M) → search only named folders")
+    REPLACE = ("a wording change broke tests only where they quoted fragments (2 of 31 files) → search the tests for every "
+               "replaced fragment before the full run",
+               "a constant of a new test helper hid one of the same name in the program (1 of 31 tests failed) → search the "
+               "program for every new global name of a helper before the full run")
+
+    def test_seen_before_true_pair(self):
+        self.notes((1, "a", self.DISK[0]))
+        note = lambda text: self.run_cli(["note", text, "--cwd", str(self.cwd)])[1]  # noqa: E731
+        self.assertEqual(note(self.DISK[1]), f"noted\nseen before: 2026-12-01 {self.DISK[0]}\n")
+        _, out = self.run_cli(["verdict", "z", "no", "--note", self.DISK[1], "--cwd", str(self.cwd)])
+        self.assertIn("recorded no for z\nseen before: ", out)
+
+    def test_seen_before_false_pair(self):
+        self.notes((1, "a", self.REPLACE[0]))
+        self.notes((1, "a", self.DISK[0]), repo="other")
+        for text in (self.REPLACE[1], self.DISK[1], "review: " + self.REPLACE[0]):  # other problem, other repo, a log line
+            self.assertEqual(self.run_cli(["note", text, "--cwd", str(self.cwd)])[1], "noted\n")
+        self.notes((2, "z", "slow browser test"))
+        _, out = self.run_cli(["verdict", "z", "no", "--note", "slow browser test", "--cwd", str(self.cwd)])
+        self.assertNotIn("seen before", out)  # the session's own note is not a repeat
+
+    def test_repeat_metric(self):
+        self.notes((1, "a", self.DISK[0]), (2, "b", self.DISK[1]), (3, "c", "wrong reference path"))
+        ss = [{"session": x} for x in "abcd"]  # d left no note: unknown, not counted
+        notes = flow_hook.load(flow_hook.cfg())[2]
+        self.assertEqual(flow_hook.metric_of("repeat", ss, {}, {}, notes), (1 / 3, 3))
 
     def test_changes_are_assessed(self):
         c, day = flow_hook.cfg(), (date.today() - timedelta(days=2)).isoformat()
